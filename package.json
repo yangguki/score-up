@@ -13,5 +13,9 @@
     "android": "pnpm --filter mobile android",
     "ios": "pnpm --filter mobile ios",
     "test": "pnpm --filter @score-up/domain test && pnpm --filter @score-up/mock test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "firebase-tools": "^15.38.1"
   }
 }
