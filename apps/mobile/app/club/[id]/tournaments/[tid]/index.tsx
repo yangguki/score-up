@@ -1,0 +1,302 @@
+import { useEffect, useState } from "react";
+import { Link, useLocalSearchParams, router } from "expo-router";
+import { ScrollView, View, ActivityIndicator, TextInput, Pressable } from "react-native";
+import {
+  type FirebaseTournament,
+  type FirebaseParticipant,
+  type FirebaseBracketSlot,
+  generateSingleEliminationBracket,
+} from "@score-up/domain";
+import { Btn, Card, H, P, Pill, Screen, SectionHead } from "@/components/ui";
+import { confirmAction } from "@/lib/confirm";
+import { useAuthStore } from "@/store/auth-store";
+import { isAuthEnabled, getCurrentUser } from "@/lib/firebase-auth";
+import {
+  isFirestoreEnabled,
+  subscribeToParticipants,
+  subscribeToBracketSlots,
+  applyToTournament,
+  addExternalParticipant,
+  decideParticipant,
+  updateTournamentStatus,
+  saveBracket,
+} from "@/lib/firestore";
+import { getFirebaseFirestore } from "@/lib/firebase";
+import { doc, getDoc, updateDoc } from "firebase/firestore";
+import { colors, space } from "@/theme/tokens";
+
+export default function TournamentDetailScreen() {
+  const { id, tid } = useLocalSearchParams<{ id: string; tid: string }>();
+  const firebaseUser = useAuthStore((s) => s.firebaseUser);
+  const firebaseInitialized = useAuthStore((s) => s.firebaseInitialized);
+
+  const [tournament, setTournament] = useState<FirebaseTournament | null>(null);
+  const [participants, setParticipants] = useState<FirebaseParticipant[]>([]);
+  const [bracketSlots, setBracketSlots] = useState<FirebaseBracketSlot[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [externalNames, setExternalNames] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const isFirebase = isAuthEnabled() && isFirestoreEnabled();
+
+  useEffect(() => {
+    if (!isFirebase || !firebaseInitialized || !tid) {
+      setLoading(false);
+      return;
+    }
+
+    const db = getFirebaseFirestore();
+    if (!db) {
+      setLoading(false);
+      return;
+    }
+
+    const loadTournament = async () => {
+      try {
+        const snap = await getDoc(doc(db, "tournaments", tid));
+        if (snap.exists()) {
+          setTournament(snap.data() as FirebaseTournament);
+        }
+      } catch (err) {
+        console.error("[Tournament] 조회 실패:", err);
+      }
+      setLoading(false);
+    };
+
+    loadTournament();
+
+    const unsubParticipants = subscribeToParticipants(tid, (list) => {
+      setParticipants(list);
+    });
+
+    const unsubBracket = subscribeToBracketSlots(tid, (slots) => {
+      setBracketSlots(slots);
+    });
+
+    return () => {
+      unsubParticipants();
+      unsubBracket();
+    };
+  }, [isFirebase, firebaseInitialized, tid]);
+
+  const isOwnerOrAdmin = true;
+  const myParticipation = participants.find((p) => p.uid === firebaseUser?.uid);
+  const approvedParticipants = participants.filter((p) => p.status === "approved");
+  const appliedParticipants = participants.filter((p) => p.status === "applied");
+
+  const handleApply = async () => {
+    if (!tid || !id) return;
+    setError("");
+    const result = await applyToTournament(tid, id);
+    if (!result.ok) {
+      setError(result.error || "참가 신청에 실패했습니다.");
+    } else {
+      setNotice("참가 신청되었습니다.");
+    }
+  };
+
+  const handleAddExternal = async () => {
+    if (!tid || !id || !externalNames.trim()) return;
+    setError("");
+    const names = externalNames.split(/[,\n]/).map((n) => n.trim()).filter(Boolean);
+    const result = await addExternalParticipant({ tournamentId: tid, clubId: id, names });
+    if (result.ok) {
+      setNotice(`${result.count}명 추가됨`);
+      setExternalNames("");
+    } else {
+      setError(result.error || "추가에 실패했습니다.");
+    }
+  };
+
+  const handleDecide = async (participantId: string, accept: boolean) => {
+    const result = await decideParticipant(participantId, accept);
+    if (!result.ok) {
+      setError(result.error || "처리에 실패했습니다.");
+    }
+  };
+
+  const handleStartRegistration = async () => {
+    if (!tid) return;
+    const result = await updateTournamentStatus(tid, "registration");
+    if (result.ok) {
+      setTournament((prev) => prev ? { ...prev, status: "registration" } : null);
+    }
+  };
+
+  const handleGenerateBracket = async () => {
+    if (!tid || approvedParticipants.length < 2) {
+      setError("최소 2명의 참가자가 필요합니다.");
+      return;
+    }
+
+    const bracketParticipants = approvedParticipants.map((p) => ({
+      id: p.id,
+      name: p.displayName,
+      seed: p.seed,
+    }));
+
+    const result = generateSingleEliminationBracket(bracketParticipants, { mode: "seeded" });
+    const saveResult = await saveBracket(tid, result.slots);
+
+    if (saveResult.ok) {
+      const db = getFirebaseFirestore();
+      if (db) {
+        await updateDoc(doc(db, "tournaments", tid), {
+          participantCount: approvedParticipants.length,
+          status: "in_progress",
+        });
+        setTournament((prev) =>
+          prev ? { ...prev, bracketGenerated: true, status: "in_progress", participantCount: approvedParticipants.length } : null
+        );
+      }
+      setNotice("대진표가 생성되었습니다.");
+    } else {
+      setError(saveResult.error || "대진표 생성에 실패했습니다.");
+    }
+  };
+
+  if (!firebaseInitialized || loading) {
+    return (
+      <Screen>
+        <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
+          <ActivityIndicator color={colors.primary} />
+        </View>
+      </Screen>
+    );
+  }
+
+  if (!tournament) {
+    return (
+      <Screen>
+        <View style={{ padding: space.lg }}>
+          <P>대회를 찾을 수 없습니다.</P>
+        </View>
+      </Screen>
+    );
+  }
+
+  const statusLabel = {
+    draft: "준비 중",
+    registration: "참가 신청",
+    in_progress: "진행 중",
+    completed: "완료",
+    cancelled: "취소됨",
+  }[tournament.status];
+
+  return (
+    <Screen>
+      <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+          <H>{tournament.name}</H>
+          <Pill label={statusLabel} />
+        </View>
+
+        <P muted>
+          {tournament.setsToWin} 세트 선승 · {tournament.targetPoints}점 · 싱글 엘리미네이션
+        </P>
+
+        {error ? (
+          <Card style={{ backgroundColor: colors.danger + "20", padding: space.sm }}>
+            <P style={{ color: colors.danger }}>{error}</P>
+          </Card>
+        ) : null}
+
+        {notice ? (
+          <Card style={{ backgroundColor: colors.ok + "20", padding: space.sm }}>
+            <P style={{ color: colors.ok }}>{notice}</P>
+          </Card>
+        ) : null}
+
+        {tournament.status === "draft" && isOwnerOrAdmin ? (
+          <Btn label="참가 신청 열기" onPress={handleStartRegistration} />
+        ) : null}
+
+        {tournament.status === "registration" ? (
+          <>
+            {!myParticipation ? (
+              <Btn label="참가 신청" onPress={handleApply} />
+            ) : (
+              <Card style={{ padding: space.sm }}>
+                <P style={{ color: colors.ok }}>
+                  참가 신청됨 ({myParticipation.status === "approved" ? "승인됨" : "대기 중"})
+                </P>
+              </Card>
+            )}
+
+            {isOwnerOrAdmin ? (
+              <Card style={{ padding: space.md, gap: space.sm }}>
+                <P muted>외부 참가자 추가 (이름, 쉼표 또는 줄바꿈 구분)</P>
+                <TextInput
+                  value={externalNames}
+                  onChangeText={setExternalNames}
+                  placeholder="홍길동, 김철수"
+                  placeholderTextColor={colors.muted}
+                  multiline
+                  style={[inputStyle, { minHeight: 60 }]}
+                />
+                <Btn label="추가" variant="ghost" onPress={handleAddExternal} disabled={!externalNames.trim()} />
+              </Card>
+            ) : null}
+          </>
+        ) : null}
+
+        {appliedParticipants.length > 0 && isOwnerOrAdmin ? (
+          <>
+            <SectionHead title="대기 중" hint={`${appliedParticipants.length}명`} />
+            {appliedParticipants.map((p) => (
+              <Card key={p.id}>
+                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                  <P>{p.displayName}</P>
+                  <View style={{ flexDirection: "row", gap: 8 }}>
+                    <Btn label="승인" onPress={() => handleDecide(p.id, true)} style={{ paddingHorizontal: 12 }} />
+                    <Btn
+                      label="거절"
+                      variant="ghost"
+                      onPress={() => handleDecide(p.id, false)}
+                      style={{ paddingHorizontal: 12 }}
+                    />
+                  </View>
+                </View>
+              </Card>
+            ))}
+          </>
+        ) : null}
+
+        <SectionHead title="참가자" hint={`${approvedParticipants.length}명`} />
+        {approvedParticipants.length === 0 ? (
+          <P muted>아직 참가자가 없습니다.</P>
+        ) : (
+          approvedParticipants.map((p, idx) => (
+            <Card key={p.id}>
+              <P>
+                {idx + 1}. {p.displayName}
+                {p.seed ? ` (시드 ${p.seed})` : ""}
+              </P>
+            </Card>
+          ))
+        )}
+
+        {tournament.status === "registration" && isOwnerOrAdmin && approvedParticipants.length >= 2 ? (
+          <Btn label="대진표 생성" onPress={handleGenerateBracket} />
+        ) : null}
+
+        {tournament.bracketGenerated ? (
+          <Link href={`/club/${id}/tournaments/${tid}/bracket`} asChild>
+            <Btn label="대진표 보기" />
+          </Link>
+        ) : null}
+      </ScrollView>
+    </Screen>
+  );
+}
+
+const inputStyle = {
+  backgroundColor: colors.surface,
+  color: colors.text,
+  borderRadius: 12,
+  padding: 14,
+  borderWidth: 1,
+  borderColor: colors.line,
+  fontSize: 16,
+};
