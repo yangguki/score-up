@@ -224,7 +224,12 @@ export type {
   FirebaseBracketSlot,
   FirebaseBracketMatch,
   FirebaseMatchEvent,
+  FirebaseSubMatchTemplate,
+  FirebaseTeam,
+  FirebaseTie,
+  FirebaseTieSubMatch,
   TournamentFormat,
+  TieCompletionMode,
   ParticipantStatus,
   ParticipantType,
   BracketMatchStatus,
@@ -249,3 +254,14 @@ export {
   getRoundLabel,
   getSlotsByRound,
 } from "./bracket";
+export {
+  autoAssignTeams,
+  customSubMatchTemplates,
+  decideTie,
+  defaultSubMatchTemplates,
+  isTeamFormat,
+  roundRobinPairs,
+  teamStandings,
+  winsNeeded,
+} from "./team-tie";
+export type { StandingTie, SubMatchSnapshot, SubMatchTemplate, TeamStanding } from "./team-tie";

@@ -152,6 +152,17 @@ service cloud.firestore {
           allow update: if canScoreInClub(clubId);
           allow delete: if isClubAdmin(clubId);
         }
+
+        match /teams/{teamId} {
+          allow read: if isActiveMember(clubId);
+          allow create, update, delete: if isClubAdmin(clubId);
+        }
+
+        match /ties/{tieId} {
+          allow read: if isActiveMember(clubId);
+          allow create, delete: if isClubAdmin(clubId);
+          allow update: if canScoreInClub(clubId);
+        }
       }
     }
   }

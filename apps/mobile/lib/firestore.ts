@@ -10,6 +10,8 @@
  * - clubs/{clubId}/tournaments/{tournamentId}/participants/{participantId}
  * - clubs/{clubId}/tournaments/{tournamentId}/slots/{slotId}
  * - clubs/{clubId}/tournaments/{tournamentId}/matches/{matchId}
+ * - clubs/{clubId}/tournaments/{tournamentId}/teams/{teamId}
+ * - clubs/{clubId}/tournaments/{tournamentId}/ties/{tieId}
  */
 
 import {
@@ -25,7 +27,17 @@ import {
   writeBatch,
   type Unsubscribe,
 } from "firebase/firestore";
-import { advanceWinner, type FirebaseBracketSlot } from "@score-up/domain";
+import {
+  advanceWinner,
+  decideTie,
+  defaultSubMatchTemplates,
+  type FirebaseBracketSlot,
+  type FirebaseSubMatchTemplate,
+  type FirebaseTeam,
+  type FirebaseTie,
+  type FirebaseTieSubMatch,
+  type TieCompletionMode,
+} from "@score-up/domain";
 import { getFirebaseFirestore, isFirebaseEnabled } from "./firebase";
 import { getCurrentUser, getStoredNickname } from "./firebase-auth";
 import type {
@@ -61,6 +73,17 @@ function withoutUndefined<T extends Record<string, unknown>>(value: T): T {
     if (item !== undefined) out[key] = item;
   }
   return out as T;
+}
+
+function cleanTieSubMatch(sub: FirebaseTieSubMatch): FirebaseTieSubMatch {
+  return withoutUndefined({ ...sub } as unknown as Record<string, unknown>) as unknown as FirebaseTieSubMatch;
+}
+
+function cleanTie(tie: FirebaseTie): FirebaseTie {
+  return withoutUndefined({
+    ...tie,
+    subMatches: tie.subMatches.map((sub) => cleanTieSubMatch(sub)),
+  } as unknown as Record<string, unknown>) as unknown as FirebaseTie;
 }
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -356,6 +379,8 @@ export async function createTournament(input: {
   sportId: string;
   targetPoints: number;
   setsToWin: number;
+  subMatchTemplates?: FirebaseSubMatchTemplate[];
+  tieCompletion?: TieCompletionMode;
 }): Promise<{ ok: boolean; tournament?: FirebaseTournament; error?: string }> {
   const db = getFirebaseFirestore();
   const user = getCurrentUser();
@@ -379,10 +404,15 @@ export async function createTournament(input: {
     updatedAt: now,
     bracketGenerated: false,
     participantCount: 0,
+    subMatchTemplates: input.subMatchTemplates,
+    tieCompletion: input.tieCompletion,
   };
 
   try {
-    await setDoc(doc(db, "clubs", input.clubId, "tournaments", tournamentId), tournament);
+    await setDoc(
+      doc(db, "clubs", input.clubId, "tournaments", tournamentId),
+      withoutUndefined(tournament as unknown as Record<string, unknown>),
+    );
     return { ok: true, tournament };
   } catch (err) {
     return { ok: false, error: errorMessage(err, "대회 생성에 실패했습니다.") };
@@ -569,9 +599,13 @@ export async function saveBracket(
 
   try {
     const slotsCol = collection(db, "clubs", clubId, "tournaments", tournamentId, "slots");
-    const existingSnap = await getDocs(slotsCol);
+    const tiesCol = collection(db, "clubs", clubId, "tournaments", tournamentId, "ties");
+    const [existingSnap, existingTies] = await Promise.all([getDocs(slotsCol), getDocs(tiesCol)]);
     const batch = writeBatch(db);
     for (const docSnap of existingSnap.docs) {
+      batch.delete(docSnap.ref);
+    }
+    for (const docSnap of existingTies.docs) {
       batch.delete(docSnap.ref);
     }
 
@@ -779,11 +813,7 @@ export async function completeMatch(
     }
 
     const match = snap.data() as FirebaseBracketMatch;
-    const slotsSnap = await getDocs(collection(db, "clubs", clubId, "tournaments", tournamentId, "slots"));
-    const slots = slotsSnap.docs.map((row) => row.data() as FirebaseBracketSlot);
-    const advanced = advanceWinner(slots, match.bracketSlotId, winnerId);
     const batch = writeBatch(db);
-
     batch.update(ref, {
       status: "completed",
       winnerId,
@@ -791,11 +821,56 @@ export async function completeMatch(
       updatedAt: Date.now(),
     });
 
-    for (const slot of advanced) {
-      batch.set(
-        doc(db, "clubs", clubId, "tournaments", tournamentId, "slots", slot.id),
-        withoutUndefined({ ...slot, tournamentId } as unknown as Record<string, unknown>),
+    if (match.tieId && match.subMatchId) {
+      const tieRef = doc(db, "clubs", clubId, "tournaments", tournamentId, "ties", match.tieId);
+      const [tieSnap, tournamentSnap] = await Promise.all([
+        getDoc(tieRef),
+        getDoc(doc(db, "clubs", clubId, "tournaments", tournamentId)),
+      ]);
+      if (!tieSnap.exists()) {
+        return { ok: false, error: "팀 대항전을 찾을 수 없습니다." };
+      }
+      const tie = tieSnap.data() as FirebaseTie;
+      const mode = ((tournamentSnap.data() as FirebaseTournament | undefined)?.tieCompletion ?? "majority") as TieCompletionMode;
+      const winnerSide: 1 | 2 = winnerId === tie.team2Id ? 2 : 1;
+      const subMatches = tie.subMatches.map((sub) =>
+        sub.id === match.subMatchId
+          ? cleanTieSubMatch({ ...sub, winnerSide, score1: match.score1, score2: match.score2 })
+          : cleanTieSubMatch(sub),
       );
+      const decision = decideTie(subMatches, mode);
+      const winnerTeamId = decision.winnerSide === 1 ? tie.team1Id : decision.winnerSide === 2 ? tie.team2Id : undefined;
+      const nextTie: FirebaseTie = {
+        ...tie,
+        subMatches,
+        status: decision.done ? "completed" : "in_progress",
+        updatedAt: Date.now(),
+      };
+      if (winnerTeamId) nextTie.winnerTeamId = winnerTeamId;
+      else delete nextTie.winnerTeamId;
+      batch.set(tieRef, cleanTie(nextTie));
+
+      if (decision.done && winnerTeamId && tie.bracketSlotId) {
+        const slotsSnap = await getDocs(collection(db, "clubs", clubId, "tournaments", tournamentId, "slots"));
+        const slots = slotsSnap.docs.map((row) => row.data() as FirebaseBracketSlot);
+        const advanced = advanceWinner(slots, tie.bracketSlotId, winnerTeamId);
+        for (const slot of advanced) {
+          batch.set(
+            doc(db, "clubs", clubId, "tournaments", tournamentId, "slots", slot.id),
+            withoutUndefined({ ...slot, tournamentId } as unknown as Record<string, unknown>),
+          );
+        }
+      }
+    } else if (match.bracketSlotId) {
+      const slotsSnap = await getDocs(collection(db, "clubs", clubId, "tournaments", tournamentId, "slots"));
+      const slots = slotsSnap.docs.map((row) => row.data() as FirebaseBracketSlot);
+      const advanced = advanceWinner(slots, match.bracketSlotId, winnerId);
+      for (const slot of advanced) {
+        batch.set(
+          doc(db, "clubs", clubId, "tournaments", tournamentId, "slots", slot.id),
+          withoutUndefined({ ...slot, tournamentId } as unknown as Record<string, unknown>),
+        );
+      }
     }
 
     await batch.commit();
@@ -952,6 +1027,400 @@ export function subscribeToBracketMatches(
   return onSnapshot(collection(db, "clubs", clubId, "tournaments", tournamentId, "matches"), (snap) => {
     const matches = snap.docs.map((row) => row.data() as FirebaseBracketMatch);
     callback(matches.sort((a, b) => a.round - b.round || a.position - b.position));
+  });
+}
+
+function teamCollection(clubId: string, tournamentId: string) {
+  const db = getFirebaseFirestore();
+  if (!db) return null;
+  return collection(db, "clubs", clubId, "tournaments", tournamentId, "teams");
+}
+
+function tieCollection(clubId: string, tournamentId: string) {
+  const db = getFirebaseFirestore();
+  if (!db) return null;
+  return collection(db, "clubs", clubId, "tournaments", tournamentId, "ties");
+}
+
+export async function replaceTeams(
+  clubId: string,
+  tournamentId: string,
+  teams: { name: string; memberIds: string[] }[],
+): Promise<{ ok: boolean; error?: string }> {
+  const db = getFirebaseFirestore();
+  const col = teamCollection(clubId, tournamentId);
+  if (!db || !col) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
+
+  try {
+    const existing = await getDocs(col);
+    const batch = writeBatch(db);
+    for (const row of existing.docs) batch.delete(row.ref);
+    const now = Date.now();
+    for (const team of teams) {
+      const id = uuid();
+      const value: FirebaseTeam = {
+        id,
+        tournamentId,
+        clubId,
+        name: team.name,
+        memberIds: team.memberIds,
+        createdAt: now,
+        updatedAt: now,
+      };
+      batch.set(doc(col, id), value);
+    }
+    await batch.commit();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, "팀 저장에 실패했습니다.") };
+  }
+}
+
+export async function createEmptyTeam(
+  clubId: string,
+  tournamentId: string,
+  name: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const db = getFirebaseFirestore();
+  const col = teamCollection(clubId, tournamentId);
+  if (!db || !col) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
+  const now = Date.now();
+  const id = uuid();
+  const team: FirebaseTeam = {
+    id,
+    tournamentId,
+    clubId,
+    name: name.trim() || "팀",
+    memberIds: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+  try {
+    await setDoc(doc(col, id), team);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, "팀 추가에 실패했습니다.") };
+  }
+}
+
+export async function setTeamRoster(
+  clubId: string,
+  tournamentId: string,
+  teamId: string,
+  memberIds: string[],
+): Promise<{ ok: boolean; error?: string }> {
+  const db = getFirebaseFirestore();
+  const col = teamCollection(clubId, tournamentId);
+  if (!db || !col) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
+
+  try {
+    const snap = await getDocs(col);
+    const batch = writeBatch(db);
+    const unique = [...new Set(memberIds)];
+    for (const row of snap.docs) {
+      const team = row.data() as FirebaseTeam;
+      if (row.id === teamId) {
+        batch.update(row.ref, { memberIds: unique, updatedAt: Date.now() });
+      } else {
+        const next = team.memberIds.filter((id) => !unique.includes(id));
+        if (next.length !== team.memberIds.length) {
+          batch.update(row.ref, { memberIds: next, updatedAt: Date.now() });
+        }
+      }
+    }
+    await batch.commit();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, "팀 명단 저장에 실패했습니다.") };
+  }
+}
+
+export async function addGuestToTeam(
+  clubId: string,
+  tournamentId: string,
+  teamId: string,
+  name: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const db = getFirebaseFirestore();
+  const user = getCurrentUser();
+  if (!db || !user) return { ok: false, error: "로그인이 필요합니다." };
+  const trimmed = name.trim();
+  if (!trimmed) return { ok: false, error: "이름을 입력해 주세요." };
+
+  try {
+    const teamRef = doc(db, "clubs", clubId, "tournaments", tournamentId, "teams", teamId);
+    const teamSnap = await getDoc(teamRef);
+    if (!teamSnap.exists()) return { ok: false, error: "팀을 찾을 수 없습니다." };
+    const team = teamSnap.data() as FirebaseTeam;
+    const participantId = uuid();
+    const now = Date.now();
+    const participant: FirebaseParticipant = {
+      id: participantId,
+      tournamentId,
+      clubId,
+      type: "external",
+      externalName: trimmed,
+      displayName: trimmed,
+      status: "approved",
+      appliedAt: now,
+      decidedAt: now,
+      decidedByUid: user.uid,
+    };
+    const batch = writeBatch(db);
+    batch.set(doc(db, "clubs", clubId, "tournaments", tournamentId, "participants", participantId), participant);
+    batch.update(teamRef, { memberIds: [...team.memberIds, participantId], updatedAt: now });
+    await batch.commit();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, "게스트 추가에 실패했습니다.") };
+  }
+}
+
+function buildSubMatches(templates: FirebaseSubMatchTemplate[]): FirebaseTieSubMatch[] {
+  return templates.map((template) => ({
+    id: uuid(),
+    order: template.order,
+    label: template.label,
+    sideSize: template.sideSize,
+    team1MemberIds: [],
+    team2MemberIds: [],
+    score1: 0,
+    score2: 0,
+  }));
+}
+
+export async function openTeamTie(
+  clubId: string,
+  tournamentId: string,
+  slotId: string,
+): Promise<{ ok: boolean; tie?: FirebaseTie; error?: string }> {
+  const db = getFirebaseFirestore();
+  if (!db) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
+
+  try {
+    const slotRef = doc(db, "clubs", clubId, "tournaments", tournamentId, "slots", slotId);
+    const slotSnap = await getDoc(slotRef);
+    if (!slotSnap.exists()) return { ok: false, error: "대진 칸을 찾을 수 없습니다." };
+    const slot = slotSnap.data() as FirebaseBracketSlot;
+    if (slot.tieId) {
+      const existing = await getDoc(doc(db, "clubs", clubId, "tournaments", tournamentId, "ties", slot.tieId));
+      if (existing.exists()) return { ok: true, tie: existing.data() as FirebaseTie };
+    }
+    if (!slot.participant1Id || !slot.participant2Id) {
+      return { ok: false, error: "양 팀 확정 후 대항전을 열 수 있습니다." };
+    }
+
+    const tournament = await getTournament(clubId, tournamentId);
+    const templates = tournament?.subMatchTemplates?.length ? tournament.subMatchTemplates : defaultSubMatchTemplates();
+    const [team1Snap, team2Snap] = await Promise.all([
+      getDoc(doc(db, "clubs", clubId, "tournaments", tournamentId, "teams", slot.participant1Id)),
+      getDoc(doc(db, "clubs", clubId, "tournaments", tournamentId, "teams", slot.participant2Id)),
+    ]);
+    const tieId = uuid();
+    const tie: FirebaseTie = {
+      id: tieId,
+      tournamentId,
+      clubId,
+      team1Id: slot.participant1Id,
+      team2Id: slot.participant2Id,
+      team1Name: team1Snap.exists() ? (team1Snap.data() as FirebaseTeam).name : "팀 1",
+      team2Name: team2Snap.exists() ? (team2Snap.data() as FirebaseTeam).name : "팀 2",
+      bracketSlotId: slotId,
+      status: "pending",
+      subMatches: buildSubMatches(templates),
+      updatedAt: Date.now(),
+    };
+    const batch = writeBatch(db);
+    batch.set(doc(db, "clubs", clubId, "tournaments", tournamentId, "ties", tieId), cleanTie(tie));
+    batch.update(slotRef, { tieId });
+    await batch.commit();
+    return { ok: true, tie };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, "팀 대항전을 열지 못했습니다.") };
+  }
+}
+
+export async function saveLeagueTies(
+  clubId: string,
+  tournamentId: string,
+  pairs: { team1Id: string; team2Id: string; team1Name: string; team2Name: string }[],
+): Promise<{ ok: boolean; error?: string }> {
+  const db = getFirebaseFirestore();
+  const ties = tieCollection(clubId, tournamentId);
+  if (!db || !ties) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
+
+  try {
+    const tournament = await getTournament(clubId, tournamentId);
+    const templates = tournament?.subMatchTemplates?.length ? tournament.subMatchTemplates : defaultSubMatchTemplates();
+    const existing = await getDocs(ties);
+    const batch = writeBatch(db);
+    for (const row of existing.docs) batch.delete(row.ref);
+    const now = Date.now();
+    for (const pair of pairs) {
+      const id = uuid();
+      const tie: FirebaseTie = {
+        id,
+        tournamentId,
+        clubId,
+        team1Id: pair.team1Id,
+        team2Id: pair.team2Id,
+        team1Name: pair.team1Name,
+        team2Name: pair.team2Name,
+        status: "pending",
+        subMatches: buildSubMatches(templates),
+        updatedAt: now,
+      };
+      batch.set(doc(ties, id), cleanTie(tie));
+    }
+    batch.update(doc(db, "clubs", clubId, "tournaments", tournamentId), {
+      bracketGenerated: true,
+      status: "in_progress",
+      participantCount: new Set(pairs.flatMap((pair) => [pair.team1Id, pair.team2Id])).size,
+      updatedAt: now,
+    });
+    await batch.commit();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, "리그 생성에 실패했습니다.") };
+  }
+}
+
+export async function saveTieLineup(
+  clubId: string,
+  tournamentId: string,
+  tieId: string,
+  subMatchId: string,
+  team1MemberIds: string[],
+  team2MemberIds: string[],
+): Promise<{ ok: boolean; error?: string }> {
+  const db = getFirebaseFirestore();
+  if (!db) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
+
+  try {
+    const ref = doc(db, "clubs", clubId, "tournaments", tournamentId, "ties", tieId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return { ok: false, error: "팀 대항전을 찾을 수 없습니다." };
+    const tie = snap.data() as FirebaseTie;
+    const subMatches = tie.subMatches.map((sub) =>
+      sub.id === subMatchId ? cleanTieSubMatch({ ...sub, team1MemberIds, team2MemberIds }) : cleanTieSubMatch(sub),
+    );
+    await setDoc(ref, cleanTie({ ...tie, subMatches, updatedAt: Date.now() }));
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, "라인업 저장에 실패했습니다.") };
+  }
+}
+
+export async function createSubMatch(input: {
+  clubId: string;
+  tournamentId: string;
+  tieId: string;
+  subMatchId: string;
+  name1: string;
+  name2: string;
+}): Promise<{ ok: boolean; matchId?: string; error?: string }> {
+  const db = getFirebaseFirestore();
+  const user = getCurrentUser();
+  if (!db || !user) return { ok: false, error: "로그인이 필요합니다." };
+
+  try {
+    const tieRef = doc(db, "clubs", input.clubId, "tournaments", input.tournamentId, "ties", input.tieId);
+    const tieSnap = await getDoc(tieRef);
+    if (!tieSnap.exists()) return { ok: false, error: "팀 대항전을 찾을 수 없습니다." };
+    const tie = tieSnap.data() as FirebaseTie;
+    const sub = tie.subMatches.find((row) => row.id === input.subMatchId);
+    if (!sub) return { ok: false, error: "세부 경기를 찾을 수 없습니다." };
+    if (sub.matchId) return { ok: true, matchId: sub.matchId };
+    if (sub.team1MemberIds.length !== sub.sideSize || sub.team2MemberIds.length !== sub.sideSize) {
+      return { ok: false, error: "라인업 인원을 채워 주세요." };
+    }
+
+    const matchId = uuid();
+    const now = Date.now();
+    const match: FirebaseBracketMatch = {
+      id: matchId,
+      tournamentId: input.tournamentId,
+      clubId: input.clubId,
+      tieId: input.tieId,
+      subMatchId: input.subMatchId,
+      team1Id: tie.team1Id,
+      team2Id: tie.team2Id,
+      round: sub.order,
+      position: 0,
+      participant1Id: tie.team1Id,
+      participant2Id: tie.team2Id,
+      participant1Name: input.name1,
+      participant2Name: input.name2,
+      score1: 0,
+      score2: 0,
+      sets1: 0,
+      sets2: 0,
+      currentSet: 1,
+      setScores: [],
+      status: "pending",
+      updatedAt: now,
+    };
+    const subMatches = tie.subMatches.map((row) =>
+      row.id === sub.id ? cleanTieSubMatch({ ...row, matchId }) : cleanTieSubMatch(row),
+    );
+    const batch = writeBatch(db);
+    batch.set(
+      doc(db, "clubs", input.clubId, "tournaments", input.tournamentId, "matches", matchId),
+      withoutUndefined(match as unknown as Record<string, unknown>),
+    );
+    batch.set(tieRef, cleanTie({ ...tie, status: "in_progress", subMatches, updatedAt: now }));
+    await batch.commit();
+    return { ok: true, matchId };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, "세부 경기를 시작하지 못했습니다.") };
+  }
+}
+
+export function subscribeToTeams(
+  clubId: string,
+  tournamentId: string,
+  callback: (teams: FirebaseTeam[]) => void,
+): Unsubscribe {
+  const db = getFirebaseFirestore();
+  if (!db) {
+    callback([]);
+    return () => {};
+  }
+  return onSnapshot(collection(db, "clubs", clubId, "tournaments", tournamentId, "teams"), (snap) => {
+    const teams = snap.docs.map((row) => row.data() as FirebaseTeam);
+    callback(teams.sort((a, b) => a.createdAt - b.createdAt || a.name.localeCompare(b.name)));
+  });
+}
+
+export function subscribeToTies(
+  clubId: string,
+  tournamentId: string,
+  callback: (ties: FirebaseTie[]) => void,
+): Unsubscribe {
+  const db = getFirebaseFirestore();
+  if (!db) {
+    callback([]);
+    return () => {};
+  }
+  return onSnapshot(collection(db, "clubs", clubId, "tournaments", tournamentId, "ties"), (snap) => {
+    const ties = snap.docs.map((row) => row.data() as FirebaseTie);
+    callback(ties.sort((a, b) => a.team1Name.localeCompare(b.team1Name) || a.team2Name.localeCompare(b.team2Name)));
+  });
+}
+
+export function subscribeToTie(
+  clubId: string,
+  tournamentId: string,
+  tieId: string,
+  callback: (tie: FirebaseTie | null) => void,
+): Unsubscribe {
+  const db = getFirebaseFirestore();
+  if (!db) {
+    callback(null);
+    return () => {};
+  }
+  return onSnapshot(doc(db, "clubs", clubId, "tournaments", tournamentId, "ties", tieId), (snap) => {
+    callback(snap.exists() ? (snap.data() as FirebaseTie) : null);
   });
 }
 

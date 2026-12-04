@@ -259,13 +259,22 @@ clubs/{clubId}/tournaments/{tournamentId}/slots/{slotId}
     matchId?, winnerId?, bye
 
 clubs/{clubId}/tournaments/{tournamentId}/matches/{matchId}
-  - tournamentId, clubId, bracketSlotId, round, position,
-    participant1Id?, participant2Id?, participant1Name, participant2Name,
+  - tournamentId, clubId, bracketSlotId?, tieId?, subMatchId?, team1Id?, team2Id?,
+    round, position, participant1Id?, participant2Id?, participant1Name, participant2Name,
     score1, score2, sets1, sets2, currentSet, setScores[],
     status, winnerId?, startedAt?, completedAt?, scorerUid?, updatedAt
+
+clubs/{clubId}/tournaments/{tournamentId}/teams/{teamId}
+  - name, memberIds[]
+
+clubs/{clubId}/tournaments/{tournamentId}/ties/{tieId}
+  - team1Id, team2Id, team1Name, team2Name, bracketSlotId?, status, winnerTeamId?,
+    subMatches[] (order, label, sideSize, team1MemberIds, team2MemberIds, matchId?, score1, score2, winnerSide?)
 ```
 
-규칙과 인덱스가 바뀌었으면 소유자는 `firebase deploy --only firestore:rules,firestore:indexes` 를 다시 실행해야 한다. 예전 최상위 `clubMembers` / `tournaments` 컬렉션은 더 이상 쓰지 않는다.
+대회 문서의 팀전 필드는 `format` (`team_single_elimination` | `team_round_robin`), `subMatchTemplates`, `tieCompletion` (`majority` | `play_all`)이다.
+
+규칙이 바뀌었으면 소유자는 `firebase deploy --only firestore:rules` 를 다시 실행해야 한다. 팀전은 복합 인덱스를 추가하지 않는다. 예전 최상위 `clubMembers` / `tournaments` 컬렉션은 더 이상 쓰지 않는다.
 
 ---
 

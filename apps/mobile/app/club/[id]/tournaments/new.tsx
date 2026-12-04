@@ -1,11 +1,23 @@
 import { useState } from "react";
 import { router, useLocalSearchParams } from "expo-router";
 import { ScrollView, TextInput, View, ActivityIndicator } from "react-native";
+import {
+  customSubMatchTemplates,
+  defaultSubMatchTemplates,
+  isTeamFormat,
+  type TieCompletionMode,
+  type TournamentFormat,
+} from "@score-up/domain";
 import { Btn, Card, H, P, Screen } from "@/components/ui";
 import { useAuthStore } from "@/store/auth-store";
-import { isAuthEnabled } from "@/lib/firebase-auth";
-import { isFirestoreEnabled, createTournament } from "@/lib/firestore";
+import { createTournament } from "@/lib/firestore";
 import { colors, space } from "@/theme/tokens";
+
+const FORMATS: { id: TournamentFormat; label: string; hint: string }[] = [
+  { id: "individual_single_elimination", label: "개인 토너먼트", hint: "한 번 지면 탈락합니다." },
+  { id: "team_single_elimination", label: "팀전 토너먼트", hint: "팀 대항전을 토너먼트로 진행합니다." },
+  { id: "team_round_robin", label: "팀전 리그", hint: "모든 팀이 한 번씩 만나고 순위로 정합니다." },
+];
 
 export default function NewTournamentScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -14,10 +26,14 @@ export default function NewTournamentScreen() {
   const [name, setName] = useState("");
   const [targetPoints, setTargetPoints] = useState("21");
   const [setsToWin, setSetsToWin] = useState("1");
+  const [format, setFormat] = useState<TournamentFormat>("individual_single_elimination");
+  const [templateMode, setTemplateMode] = useState<"default" | "custom">("default");
+  const [customCount, setCustomCount] = useState("3");
+  const [tieCompletion, setTieCompletion] = useState<TieCompletionMode>("majority");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const isFirebase = isAuthEnabled() && isFirestoreEnabled();
+  const team = isTeamFormat(format);
 
   const handleCreate = async () => {
     if (!name.trim()) {
@@ -27,6 +43,7 @@ export default function NewTournamentScreen() {
 
     const points = parseInt(targetPoints, 10);
     const sets = parseInt(setsToWin, 10);
+    const count = parseInt(customCount, 10);
 
     if (isNaN(points) || points < 1) {
       setError("올바른 목표 점수를 입력해 주세요.");
@@ -38,16 +55,27 @@ export default function NewTournamentScreen() {
       return;
     }
 
+    if (team && templateMode === "custom" && (isNaN(count) || count < 1)) {
+      setError("세부 경기 수를 입력해 주세요.");
+      return;
+    }
+
     setLoading(true);
     setError("");
 
     const result = await createTournament({
       clubId: id!,
       name: name.trim(),
-      format: "individual_single_elimination",
+      format,
       sportId: "badminton",
       targetPoints: points,
       setsToWin: sets,
+      subMatchTemplates: team
+        ? templateMode === "default"
+          ? defaultSubMatchTemplates()
+          : customSubMatchTemplates(count)
+        : undefined,
+      tieCompletion: team ? tieCompletion : undefined,
     });
 
     setLoading(false);
@@ -86,6 +114,17 @@ export default function NewTournamentScreen() {
           style={inputStyle}
         />
 
+        <P muted>형식</P>
+        {FORMATS.map((option) => (
+          <Btn
+            key={option.id}
+            label={option.label}
+            variant={format === option.id ? "primary" : "ghost"}
+            onPress={() => setFormat(option.id)}
+          />
+        ))}
+        <P muted>{FORMATS.find((option) => option.id === format)?.hint}</P>
+
         <P muted>목표 점수</P>
         <TextInput
           value={targetPoints}
@@ -106,12 +145,43 @@ export default function NewTournamentScreen() {
           style={inputStyle}
         />
 
-        <Card style={{ padding: space.md }}>
-          <P muted>형식: 싱글 엘리미네이션 (토너먼트)</P>
-          <P muted style={{ fontSize: 12, marginTop: 4 }}>
-            한 번 지면 탈락하는 토너먼트 방식입니다.
-          </P>
-        </Card>
+        {team ? (
+          <Card style={{ padding: space.md, gap: space.sm }}>
+            <P>세부 경기</P>
+            <Btn
+              label="기본 3경기"
+              variant={templateMode === "default" ? "primary" : "ghost"}
+              onPress={() => setTemplateMode("default")}
+            />
+            <P muted>복식1, 복식2, 단식</P>
+            <Btn
+              label="경기 수 지정"
+              variant={templateMode === "custom" ? "primary" : "ghost"}
+              onPress={() => setTemplateMode("custom")}
+            />
+            {templateMode === "custom" ? (
+              <TextInput
+                value={customCount}
+                onChangeText={setCustomCount}
+                placeholder="3"
+                keyboardType="number-pad"
+                placeholderTextColor={colors.muted}
+                style={inputStyle}
+              />
+            ) : null}
+            <P>대항전 종료</P>
+            <Btn
+              label="과반이면 종료"
+              variant={tieCompletion === "majority" ? "primary" : "ghost"}
+              onPress={() => setTieCompletion("majority")}
+            />
+            <Btn
+              label="전 경기"
+              variant={tieCompletion === "play_all" ? "primary" : "ghost"}
+              onPress={() => setTieCompletion("play_all")}
+            />
+          </Card>
+        ) : null}
 
         {error ? <P style={{ color: colors.danger }}>{error}</P> : null}
 

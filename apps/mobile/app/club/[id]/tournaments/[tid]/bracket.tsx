@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
-import { Link, useLocalSearchParams } from "expo-router";
+import { Link, router, useLocalSearchParams } from "expo-router";
 import { ScrollView, View, ActivityIndicator, Pressable } from "react-native";
 import {
   type FirebaseTournament,
   type FirebaseBracketSlot,
   type FirebaseBracketMatch,
   type FirebaseParticipant,
+  type FirebaseTeam,
+  type FirebaseTie,
+  isTeamFormat,
 } from "@score-up/domain";
 import { Btn, Card, H, P, Pill, Screen, SectionHead } from "@/components/ui";
 import { useAuthStore } from "@/store/auth-store";
@@ -17,6 +20,9 @@ import {
   subscribeToParticipants,
   createBracketMatch,
   getTournament,
+  openTeamTie,
+  subscribeToTeams,
+  subscribeToTies,
 } from "@/lib/firestore";
 import { colors, space } from "@/theme/tokens";
 
@@ -28,6 +34,8 @@ export default function BracketScreen() {
   const [slots, setSlots] = useState<FirebaseBracketSlot[]>([]);
   const [matches, setMatches] = useState<FirebaseBracketMatch[]>([]);
   const [participants, setParticipants] = useState<FirebaseParticipant[]>([]);
+  const [teams, setTeams] = useState<FirebaseTeam[]>([]);
+  const [ties, setTies] = useState<FirebaseTie[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState<string | null>(null);
 
@@ -58,18 +66,40 @@ export default function BracketScreen() {
     const unsubSlots = subscribeToBracketSlots(id, tid, setSlots);
     const unsubMatches = subscribeToBracketMatches(id, tid, setMatches);
     const unsubParticipants = subscribeToParticipants(id, tid, setParticipants);
+    const unsubTeams = subscribeToTeams(id, tid, setTeams);
+    const unsubTies = subscribeToTies(id, tid, setTies);
 
     return () => {
       unsubSlots();
       unsubMatches();
       unsubParticipants();
+      unsubTeams();
+      unsubTies();
     };
   }, [isFirebase, firebaseInitialized, tid, id]);
 
+  const teamMode = isTeamFormat(tournament?.format ?? "");
+
   const getParticipantName = (participantId?: string) => {
     if (!participantId) return "TBD";
-    const p = participants.find((p) => p.id === participantId);
+    if (teamMode) {
+      const team = teams.find((row) => row.id === participantId);
+      if (team) return team.name;
+    }
+    const p = participants.find((row) => row.id === participantId);
     return p?.displayName || "TBD";
+  };
+
+  const handleOpenTie = async (slotId: string) => {
+    if (!tid || !id || creating) return;
+    setCreating(slotId);
+    const result = await openTeamTie(id, tid, slotId);
+    setCreating(null);
+    if (result.ok && result.tie) {
+      router.push(`/club/${id}/tournaments/${tid}/tie/${result.tie.id}`);
+    } else if (!result.ok) {
+      console.error("[Tie]", result.error);
+    }
   };
 
   const handleStartMatch = async (slot: FirebaseBracketSlot) => {
@@ -128,9 +158,10 @@ export default function BracketScreen() {
               <H style={{ fontSize: 16, marginBottom: space.sm }}>{roundLabel}</H>
 
               {roundSlots.map((slot) => {
-                const match = matches.find((m) => m.bracketSlotId === slot.id);
+                const match = teamMode ? undefined : matches.find((m) => m.bracketSlotId === slot.id);
+                const tie = ties.find((row) => row.id === slot.tieId || row.bracketSlotId === slot.id);
                 const isBye = slot.bye;
-                const canStart = slot.participant1Id && slot.participant2Id && !slot.bye && !match;
+                const canStart = slot.participant1Id && slot.participant2Id && !slot.bye && !match && !teamMode;
 
                 return (
                   <Card key={slot.id} style={{ marginBottom: space.sm }}>
@@ -179,7 +210,21 @@ export default function BracketScreen() {
                           ) : null}
                         </View>
 
-                        {match && match.status !== "completed" ? (
+                        {teamMode && slot.participant1Id && slot.participant2Id && !slot.bye ? (
+                          tie ? (
+                            <Link href={`/club/${id}/tournaments/${tid}/tie/${tie.id}`} asChild>
+                              <Btn label="대항전 보기" style={{ marginTop: space.sm }} />
+                            </Link>
+                          ) : (
+                            <Btn
+                              label={creating === slot.id ? "생성 중..." : "대항전 열기"}
+                              variant="ghost"
+                              style={{ marginTop: space.sm }}
+                              onPress={() => void handleOpenTie(slot.id)}
+                              disabled={creating === slot.id}
+                            />
+                          )
+                        ) : match && match.status !== "completed" ? (
                           <Link href={`/club/${id}/tournaments/${tid}/match/${match.id}`} asChild>
                             <Btn label="스코어 기록" style={{ marginTop: space.sm }} />
                           </Link>
