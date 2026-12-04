@@ -133,4 +133,4 @@ export function usePwaInstall() {
   };
 }
 
-export { isStandalone, isIosSafari, isMobileViewport, isSecureContext, PWA_HTTPS_REQUIRED_MESSAGE };
+export { isStandalone, isIosSafari, isMobileViewport, isSecureContext };

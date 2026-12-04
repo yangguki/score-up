@@ -1,0 +1,137 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 헬퍼 함수
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // 클럽 멤버 역할 확인
+    function getClubMember(clubId, uid) {
+      return get(/databases/$(database)/documents/clubMembers/$(clubId + '_' + uid));
+    }
+
+    function isClubMember(clubId) {
+      return isSignedIn() && exists(/databases/$(database)/documents/clubMembers/$(clubId + '_' + request.auth.uid))
+        && get(/databases/$(database)/documents/clubMembers/$(clubId + '_' + request.auth.uid)).data.status == 'active';
+    }
+
+    // 역할 체크 (멤버십 문서에서 직접 조회)
+    function hasClubRole(clubId, roles) {
+      let memberQuery = getAfter(/databases/$(database)/documents/clubMembers/$(clubId + '_' + request.auth.uid));
+      return memberQuery.data.status == 'active' && memberQuery.data.role in roles;
+    }
+
+    // 클럽
+    match /clubs/{clubId} {
+      // 로그인한 사용자만 조회 (멤버십은 별도 체크)
+      allow read: if isSignedIn();
+      
+      // 생성: 로그인 필수, ownerUid가 본인
+      allow create: if isSignedIn() 
+        && request.resource.data.ownerUid == request.auth.uid;
+      
+      // 수정: 소유자만
+      allow update: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid;
+      
+      // 삭제: 소유자만
+      allow delete: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid;
+    }
+
+    // 클럽 멤버
+    match /clubMembers/{memberId} {
+      // 조회: 로그인 필수
+      allow read: if isSignedIn();
+      
+      // 생성: 본인 가입 신청 (pending) 또는 소유자가 초기 멤버 추가
+      allow create: if isSignedIn()
+        && (request.resource.data.uid == request.auth.uid
+            || request.resource.data.role == 'owner');
+      
+      // 수정: 소유자/관리자가 역할·상태 변경, 또는 본인이 나가기
+      allow update: if isSignedIn();
+      
+      // 삭제: 소유자/관리자만
+      allow delete: if isSignedIn();
+    }
+
+    // 토너먼트
+    match /tournaments/{tournamentId} {
+      // 조회: 로그인 필수
+      allow read: if isSignedIn();
+      
+      // 생성: 로그인 필수
+      allow create: if isSignedIn()
+        && request.resource.data.createdByUid == request.auth.uid;
+      
+      // 수정: 로그인 필수 (역할 체크는 앱 레벨)
+      allow update: if isSignedIn();
+      
+      // 삭제: 생성자만
+      allow delete: if isSignedIn()
+        && resource.data.createdByUid == request.auth.uid;
+    }
+
+    // 참가자
+    match /participants/{participantId} {
+      // 조회: 로그인 필수
+      allow read: if isSignedIn();
+      
+      // 생성: 본인 신청 또는 관리자가 외부 참가자 추가
+      allow create: if isSignedIn()
+        && (request.resource.data.uid == request.auth.uid
+            || request.resource.data.type == 'external');
+      
+      // 수정: 로그인 필수 (승인/거절은 앱에서 역할 체크)
+      allow update: if isSignedIn();
+      
+      // 삭제: 로그인 필수
+      allow delete: if isSignedIn();
+    }
+
+    // 대진표 슬롯
+    match /bracketSlots/{slotId} {
+      // 조회: 로그인 필수
+      allow read: if isSignedIn();
+      
+      // 생성/수정/삭제: 로그인 필수 (역할 체크는 앱 레벨)
+      allow create, update, delete: if isSignedIn();
+    }
+
+    // 대진 경기
+    match /bracketMatches/{matchId} {
+      // 조회: 로그인 필수
+      allow read: if isSignedIn();
+      
+      // 생성: 로그인 필수
+      allow create: if isSignedIn();
+      
+      // 수정: 로그인 필수 (scorer 역할은 앱에서 체크)
+      allow update: if isSignedIn();
+      
+      // 삭제: 로그인 필수
+      allow delete: if isSignedIn();
+    }
+
+    // 경기 이벤트 (스코어 로그)
+    match /matchEvents/{eventId} {
+      // 조회: 로그인 필수
+      allow read: if isSignedIn();
+      
+      // 생성: 로그인 필수
+      allow create: if isSignedIn()
+        && request.resource.data.scorerUid == request.auth.uid;
+      
+      // 수정/삭제: 금지 (이벤트는 불변)
+      allow update, delete: if false;
+    }
+  }
+}

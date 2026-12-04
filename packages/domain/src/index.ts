@@ -213,3 +213,39 @@ export {
   emptyBaseballSnapshot,
   isLastBaseballInning,
 } from "./baseball";
+export type {
+  FirebaseClub,
+  FirebaseClubMember,
+  FirebaseClubRole,
+  FirebaseClubMemberStatus,
+  FirebaseUser,
+  FirebaseTournament,
+  FirebaseParticipant,
+  FirebaseBracketSlot,
+  FirebaseBracketMatch,
+  FirebaseMatchEvent,
+  TournamentFormat,
+  ParticipantStatus,
+  ParticipantType,
+  BracketMatchStatus,
+} from "./firebase-types";
+export {
+  generateInviteCode,
+  canManageClub,
+  canScore,
+  roleLabel,
+  memberStatusLabel,
+  tournamentFormatLabel,
+  participantStatusLabel,
+} from "./firebase-types";
+export type { BracketParticipant, BracketSlot as GeneratedBracketSlot, BracketResult, GenerateBracketOptions } from "./bracket";
+export {
+  generateSingleEliminationBracket,
+  nextPowerOfTwo,
+  roundsNeeded,
+  advanceWinner,
+  swapSlots,
+  setSlotPair,
+  getRoundLabel,
+  getSlotsByRound,
+} from "./bracket";
