@@ -4,7 +4,7 @@ import { ScrollView, TextInput, View, ActivityIndicator } from "react-native";
 import { Btn, H, P, Screen, Card } from "@/components/ui";
 import { useAppStore } from "@/store/app-store";
 import { useAuthStore } from "@/store/auth-store";
-import { isAuthEnabled, sendEmailLink } from "@/lib/firebase-auth";
+import { isAuthEnabled, EMAIL_LINK_ENABLED, sendEmailLink } from "@/lib/firebase-auth";
 import { colors, space } from "@/theme/tokens";
 
 type Mode = "choose" | "local" | "email" | "email_sent";
@@ -12,8 +12,9 @@ type Mode = "choose" | "local" | "email" | "email_sent";
 export default function LoginScreen() {
   const params = useLocalSearchParams<{ next?: string }>();
   const signInAs = useAppStore((s) => s.signInAs);
-  const firebaseUser = useAuthStore((s) => s.firebaseUser);
-  const [mode, setMode] = useState<Mode>(isAuthEnabled() ? "choose" : "local");
+  const setNickname = useAuthStore((s) => s.setNickname);
+  const firebaseInitialized = useAuthStore((s) => s.firebaseInitialized);
+  const [mode, setMode] = useState<Mode>(isAuthEnabled() && EMAIL_LINK_ENABLED ? "choose" : "local");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [error, setError] = useState("");
@@ -21,7 +22,11 @@ export default function LoginScreen() {
 
   const submitLocal = () => {
     try {
-      signInAs(name);
+      if (isAuthEnabled()) {
+        setNickname(name);
+      } else {
+        signInAs(name);
+      }
       const next = typeof params.next === "string" && params.next.startsWith("/") ? params.next : "/";
       router.replace(next as "/");
     } catch (err) {
@@ -41,13 +46,7 @@ export default function LoginScreen() {
     }
   };
 
-  if (firebaseUser) {
-    const next = typeof params.next === "string" && params.next.startsWith("/") ? params.next : "/";
-    router.replace(next as "/");
-    return null;
-  }
-
-  if (mode === "choose") {
+  if (mode === "choose" && EMAIL_LINK_ENABLED) {
     return (
       <Screen>
         <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md }}>
@@ -65,7 +64,7 @@ export default function LoginScreen() {
           <Card style={{ padding: space.md, gap: space.sm }}>
             <H style={{ fontSize: 16 }}>이 기기만</H>
             <P muted style={{ fontSize: 14 }}>
-              이름을 입력하면 이 기기에서만 사용할 수 있습니다. 클럽 동기화는 안 됩니다.
+              이름을 입력하면 이 기기에서만 사용할 수 있습니다.
             </P>
             <Btn label="이름으로 시작" variant="ghost" onPress={() => setMode("local")} />
           </Card>
@@ -74,7 +73,7 @@ export default function LoginScreen() {
     );
   }
 
-  if (mode === "email") {
+  if (mode === "email" && EMAIL_LINK_ENABLED) {
     return (
       <Screen>
         <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md }}>
@@ -105,7 +104,7 @@ export default function LoginScreen() {
     );
   }
 
-  if (mode === "email_sent") {
+  if (mode === "email_sent" && EMAIL_LINK_ENABLED) {
     return (
       <Screen>
         <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md }}>
@@ -128,7 +127,11 @@ export default function LoginScreen() {
     <Screen>
       <ScrollView contentContainerStyle={{ padding: space.lg, gap: space.md }}>
         <H>시작</H>
-        <P muted>이 기기 이름입니다. 클럽 동기화는 안 됩니다.</P>
+        <P muted>
+          {isAuthEnabled()
+            ? "이 기기에서 사용할 이름을 입력하세요."
+            : "이 기기 이름입니다. 서버 계정은 없습니다."}
+        </P>
         <TextInput
           value={name}
           onChangeText={(value) => {
@@ -141,7 +144,7 @@ export default function LoginScreen() {
         />
         {error ? <P style={{ color: colors.danger }}>{error}</P> : null}
         <Btn label="시작" onPress={submitLocal} disabled={!name.trim()} />
-        {isAuthEnabled() ? (
+        {isAuthEnabled() && EMAIL_LINK_ENABLED ? (
           <Btn label="이메일로 로그인" variant="ghost" onPress={() => setMode("choose")} />
         ) : null}
       </ScrollView>

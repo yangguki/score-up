@@ -3,7 +3,7 @@
 | 항목 | 내용 |
 | --- | --- |
 | 문서명 | Firebase 클럽 동기화 설정 |
-| 버전 | v1.0 |
+| 버전 | v1.1 |
 | 작성일 | 2026-12-04 |
 | 상태 | **Phase 1** |
 | 담당 | Infra |
@@ -16,8 +16,9 @@
 SCORE UP에 Firebase를 추가하여 같은 클럽 멤버끼리 대회와 점수를 실시간으로 공유합니다.
 
 **Phase 1 범위:**
-- Firebase Auth 이메일 링크(패스워드리스) 로그인
-- 클럽 생성/초대/가입/역할 관리
+- Firebase Auth **Anonymous 로그인** (앱 시작 시 자동, UI 없음)
+- 클럽 가입: **6자리 인증번호 + 닉네임** (승인 불필요, 선택적 승인 옵션)
+- 클럽 생성/역할 관리 (owner/admin/scorer/member)
 - 클럽 자체대회 (개인 싱글엘리미네이션)
 - 참가자 관리 (멤버 신청, 외부 참가자 수동 추가, 시드)
 - 대진표 자동/수동 생성
@@ -27,6 +28,10 @@ SCORE UP에 Firebase를 추가하여 같은 클럽 멤버끼리 대회와 점수
 - Cloud Functions 사용 불가
 - 일일 읽기/쓰기 제한 (소규모 클럽에 충분)
 - Storage 1GB, Firestore 1GB
+
+**제한사항:**
+- 앱 재설치, 데이터 삭제, 새 폰 = 새로운 uid (기존 멤버십 연결 안 됨)
+- 소유자가 인증번호로 다시 가입하도록 안내 필요
 
 ---
 
@@ -63,14 +68,16 @@ const firebaseConfig = {
 
 ## 3. Authentication 설정
 
-### 3.1 이메일 링크 로그인 활성화
+### 3.1 Anonymous 로그인 활성화
 
 1. Firebase Console → **Authentication** → **Sign-in method**
-2. **이메일/비밀번호** 클릭
-3. **이메일 링크(비밀번호 없이 로그인)** 활성화
+2. **익명** 클릭
+3. **사용 설정** 활성화
 4. **저장**
 
-### 3.2 승인된 도메인 추가
+> **참고:** 이메일 링크 로그인은 현재 비활성화되어 있지만, 나중에 계정 연결(linkWithCredential)을 위해 코드가 유지되어 있습니다.
+
+### 3.2 승인된 도메인 추가 (권장)
 
 1. Authentication → **Settings** → **승인된 도메인**
 2. **도메인 추가** 클릭
@@ -168,7 +175,29 @@ pnpm web
 
 ---
 
-## 8. Fallback 동작
+## 8. 클럽 가입 흐름
+
+### 8.1 클럽 생성
+
+1. 소유자가 클럽 생성 시 **6자리 숫자 인증번호** 자동 생성
+2. 인증번호는 `joinCodes/{code}` 문서에 `clubId`와 함께 저장
+3. 소유자/관리자는 클럽 설정에서 인증번호 조회 및 재생성 가능
+
+### 8.2 클럽 가입
+
+1. 멤버가 소유자에게 인증번호를 받음 (카톡, 문자 등)
+2. 앱에서 "클럽 가입" → 인증번호 + 닉네임 입력
+3. 앱이 `joinCodes/{code}` 조회 → clubId 확인
+4. 확인되면 `clubMembers/{clubId}_{uid}` 문서 생성 → 즉시 가입 완료
+
+### 8.3 승인 필요 옵션 (선택)
+
+- 클럽 설정에서 `requireApproval: true` 설정 가능
+- 활성화하면 가입 시 `status: "pending"` → 소유자/관리자 승인 필요
+
+---
+
+## 9. Fallback 동작
 
 Firebase 환경 변수가 설정되지 않으면:
 - 앱은 기존 로컬 mock 데이터로 동작합니다
@@ -179,7 +208,7 @@ Firebase 환경 변수가 설정되지 않으면:
 
 ---
 
-## 9. 역할 및 권한
+## 10. 역할 및 권한
 
 | 역할 | 클럽 관리 | 대회 관리 | 참가자 관리 | 스코어 기록 | 조회 |
 | --- | --- | --- | --- | --- | --- |
@@ -190,16 +219,21 @@ Firebase 환경 변수가 설정되지 않으면:
 
 ---
 
-## 10. 데이터 구조
+## 11. 데이터 구조
 
 ### Firestore 컬렉션
 
 ```
-clubs/{clubId}
-  - name, sportId, venue, inviteCode, ownerUid, createdAt, updatedAt
+joinCodes/{code}
+  - clubId, createdAt
+  (보안: 정확한 코드로만 get 가능, list 불가)
 
-clubMembers/{memberId}
-  - clubId, uid, displayName, email, role, status, joinedAt, updatedAt
+clubs/{clubId}
+  - name, sportId, venue, inviteCode, ownerUid, requireApproval?,
+    createdAt, updatedAt
+
+clubMembers/{clubId}_{uid}
+  - id, clubId, uid, displayName, role, status, joinedAt, updatedAt
 
 tournaments/{tournamentId}
   - clubId, name, format, sportId, targetPoints, setsToWin, status,
@@ -222,20 +256,38 @@ bracketMatches/{matchId}
 
 ---
 
-## 11. 문제 해결
+## 12. 제한사항
 
-### 이메일 링크가 오지 않음
-- Firebase Console → Authentication → Templates에서 이메일 템플릿 확인
-- 스팸함 확인
-- 승인된 도메인에 올바른 URL 추가 여부 확인
+### Anonymous Auth 제약
 
-### 로그인 후 "유효한 로그인 링크가 아닙니다"
-- 이메일 링크를 클릭한 브라우저가 링크를 보낸 브라우저와 다르면 발생
-- 같은 브라우저/기기에서 링크 클릭 필요
+- **앱 재설치** / **데이터 삭제** / **새 폰** = **새로운 uid** 생성
+- 기존 멤버십(owner/admin/scorer/member)은 연결되지 않음
+- **해결책:** 소유자가 인증번호를 알려주어 다시 가입하도록 안내
+
+### 나중에 계정 연결 (Phase 2+)
+
+코드에 이메일 링크 로그인이 `EMAIL_LINK_ENABLED = false`로 숨겨져 있습니다.
+나중에 `linkWithCredential`로 Anonymous 계정을 이메일에 연결하면:
+- 같은 uid 유지
+- 기존 멤버십 유지
+- 기기 변경 시에도 복구 가능
+
+---
+
+## 13. 문제 해결
+
+### Anonymous 로그인이 안 됨
+- Firebase Console → Authentication → Sign-in method → 익명 활성화 확인
+- 승인된 도메인에 배포 URL 추가 확인
+
+### 인증번호가 올바르지 않습니다
+- 6자리 숫자인지 확인
+- 소유자에게 최신 인증번호 확인 (재생성했을 수 있음)
 
 ### Firestore 권한 오류
 - Firebase Console에서 보안 규칙이 배포되었는지 확인
 - `firebase deploy --only firestore:rules` 재실행
+- 클럽 멤버십이 `active` 상태인지 확인
 
 ### 빌드 시 Firebase 오류
 - GitHub Secrets가 올바르게 설정되었는지 확인
@@ -243,8 +295,9 @@ bracketMatches/{matchId}
 
 ---
 
-## 12. 다음 단계 (Phase 2 이후)
+## 14. 다음 단계 (Phase 2 이후)
 
+- [ ] 이메일 연결로 계정 복구 (linkWithCredential)
 - [ ] 푸시 알림 (FCM)
 - [ ] 오프라인 지원 (Firestore 오프라인 지속성)
 - [ ] Expo 네이티브 앱 Firebase 연동

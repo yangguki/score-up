@@ -18,10 +18,13 @@ export interface FirebaseClub {
   name: string;
   sportId: string;
   venue?: string;
+  /** 6자리 숫자 인증번호. joinCodes/{code}에도 저장됨 */
   inviteCode: string;
   ownerUid: string;
   createdAt: number;
   updatedAt: number;
+  /** true면 가입 시 owner/admin 승인 필요. 기본 false (즉시 가입) */
+  requireApproval?: boolean;
 }
 
 export interface FirebaseClubMember {

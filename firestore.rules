@@ -12,34 +12,61 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == uid;
     }
 
-    // 클럽 멤버 역할 확인
-    function getClubMember(clubId, uid) {
-      return get(/databases/$(database)/documents/clubMembers/$(clubId + '_' + uid));
+    // 멤버십 문서 ID: {clubId}_{uid}
+    function getMemberDocId(clubId) {
+      return clubId + '_' + request.auth.uid;
     }
 
-    function isClubMember(clubId) {
-      return isSignedIn() && exists(/databases/$(database)/documents/clubMembers/$(clubId + '_' + request.auth.uid))
-        && get(/databases/$(database)/documents/clubMembers/$(clubId + '_' + request.auth.uid)).data.status == 'active';
+    // 클럽 멤버십 확인 (active 상태)
+    function isActiveMember(clubId) {
+      return isSignedIn() 
+        && exists(/databases/$(database)/documents/clubMembers/$(getMemberDocId(clubId)))
+        && get(/databases/$(database)/documents/clubMembers/$(getMemberDocId(clubId))).data.status == 'active';
     }
 
-    // 역할 체크 (멤버십 문서에서 직접 조회)
-    function hasClubRole(clubId, roles) {
-      let memberQuery = getAfter(/databases/$(database)/documents/clubMembers/$(clubId + '_' + request.auth.uid));
-      return memberQuery.data.status == 'active' && memberQuery.data.role in roles;
+    // 클럽 owner/admin 확인
+    function isClubAdmin(clubId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/clubMembers/$(getMemberDocId(clubId)))
+        && get(/databases/$(database)/documents/clubMembers/$(getMemberDocId(clubId))).data.status == 'active'
+        && get(/databases/$(database)/documents/clubMembers/$(getMemberDocId(clubId))).data.role in ['owner', 'admin'];
+    }
+
+    // 클럽 owner/admin/scorer 확인
+    function canScoreInClub(clubId) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/clubMembers/$(getMemberDocId(clubId)))
+        && get(/databases/$(database)/documents/clubMembers/$(getMemberDocId(clubId))).data.status == 'active'
+        && get(/databases/$(database)/documents/clubMembers/$(getMemberDocId(clubId))).data.role in ['owner', 'admin', 'scorer'];
+    }
+
+    // 인증번호 (joinCodes)
+    // - 정확한 코드로만 get 가능 (list 불가)
+    // - 클럽 생성/인증번호 재생성 시에만 쓰기
+    match /joinCodes/{code} {
+      // 조회: 정확한 코드로 get만 허용 (로그인 필수)
+      allow get: if isSignedIn();
+      
+      // list 금지: 코드 목록 조회 불가
+      allow list: if false;
+      
+      // 생성/수정/삭제: 로그인 필수 (클럽 생성/재생성 시)
+      allow create, update, delete: if isSignedIn();
     }
 
     // 클럽
     match /clubs/{clubId} {
-      // 로그인한 사용자만 조회 (멤버십은 별도 체크)
-      allow read: if isSignedIn();
+      // 조회: 멤버만 (가입 전 미리보기는 joinCodes 조회 후 앱에서 처리)
+      allow read: if isActiveMember(clubId)
+        // 또는 소유자 (클럽 생성 직후)
+        || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
       
       // 생성: 로그인 필수, ownerUid가 본인
       allow create: if isSignedIn() 
         && request.resource.data.ownerUid == request.auth.uid;
       
-      // 수정: 소유자만
-      allow update: if isSignedIn()
-        && resource.data.ownerUid == request.auth.uid;
+      // 수정: owner/admin만
+      allow update: if isClubAdmin(clubId);
       
       // 삭제: 소유자만
       allow delete: if isSignedIn()
@@ -48,85 +75,95 @@ service cloud.firestore {
 
     // 클럽 멤버
     match /clubMembers/{memberId} {
-      // 조회: 로그인 필수
-      allow read: if isSignedIn();
+      // 조회: 같은 클럽 멤버, 또는 본인 문서
+      allow read: if isSignedIn()
+        && (resource.data.uid == request.auth.uid
+            || isActiveMember(resource.data.clubId));
       
-      // 생성: 본인 가입 신청 (pending) 또는 소유자가 초기 멤버 추가
+      // 생성: 본인 가입 (인증번호 검증은 앱에서 joinCodes 조회로 처리)
+      // memberId는 {clubId}_{uid} 형식이어야 함
       allow create: if isSignedIn()
-        && (request.resource.data.uid == request.auth.uid
-            || request.resource.data.role == 'owner');
+        && request.resource.data.uid == request.auth.uid
+        && memberId == request.resource.data.clubId + '_' + request.auth.uid;
       
-      // 수정: 소유자/관리자가 역할·상태 변경, 또는 본인이 나가기
-      allow update: if isSignedIn();
+      // 수정: owner/admin이 역할·상태 변경, 또는 본인이 닉네임 변경
+      allow update: if isSignedIn()
+        && (isClubAdmin(resource.data.clubId)
+            || (resource.data.uid == request.auth.uid
+                && request.resource.data.role == resource.data.role
+                && request.resource.data.status == resource.data.status));
       
-      // 삭제: 소유자/관리자만
-      allow delete: if isSignedIn();
+      // 삭제: owner/admin만
+      allow delete: if isClubAdmin(resource.data.clubId);
     }
 
     // 토너먼트
     match /tournaments/{tournamentId} {
-      // 조회: 로그인 필수
-      allow read: if isSignedIn();
+      // 조회: 클럽 멤버만
+      allow read: if isActiveMember(resource.data.clubId);
       
-      // 생성: 로그인 필수
+      // 생성: owner/admin만
       allow create: if isSignedIn()
-        && request.resource.data.createdByUid == request.auth.uid;
+        && request.resource.data.createdByUid == request.auth.uid
+        && isClubAdmin(request.resource.data.clubId);
       
-      // 수정: 로그인 필수 (역할 체크는 앱 레벨)
-      allow update: if isSignedIn();
+      // 수정: owner/admin만
+      allow update: if isClubAdmin(resource.data.clubId);
       
-      // 삭제: 생성자만
+      // 삭제: 생성자만 (owner/admin)
       allow delete: if isSignedIn()
-        && resource.data.createdByUid == request.auth.uid;
+        && resource.data.createdByUid == request.auth.uid
+        && isClubAdmin(resource.data.clubId);
     }
 
     // 참가자
     match /participants/{participantId} {
-      // 조회: 로그인 필수
-      allow read: if isSignedIn();
+      // 조회: 클럽 멤버만
+      allow read: if isActiveMember(resource.data.clubId);
       
-      // 생성: 본인 신청 또는 관리자가 외부 참가자 추가
+      // 생성: 본인 신청 또는 owner/admin이 외부 참가자 추가
       allow create: if isSignedIn()
         && (request.resource.data.uid == request.auth.uid
-            || request.resource.data.type == 'external');
+            || (request.resource.data.type == 'external' 
+                && isClubAdmin(request.resource.data.clubId)));
       
-      // 수정: 로그인 필수 (승인/거절은 앱에서 역할 체크)
-      allow update: if isSignedIn();
+      // 수정: owner/admin (승인/거절/시드)
+      allow update: if isClubAdmin(resource.data.clubId);
       
-      // 삭제: 로그인 필수
-      allow delete: if isSignedIn();
+      // 삭제: owner/admin
+      allow delete: if isClubAdmin(resource.data.clubId);
     }
 
     // 대진표 슬롯
     match /bracketSlots/{slotId} {
-      // 조회: 로그인 필수
+      // 조회: 클럽 멤버만 (tournamentId로 clubId 조회 필요 → 앱에서 처리)
       allow read: if isSignedIn();
       
-      // 생성/수정/삭제: 로그인 필수 (역할 체크는 앱 레벨)
+      // 생성/수정/삭제: owner/admin만 (앱에서 역할 체크)
       allow create, update, delete: if isSignedIn();
     }
 
     // 대진 경기
     match /bracketMatches/{matchId} {
-      // 조회: 로그인 필수
-      allow read: if isSignedIn();
+      // 조회: 클럽 멤버만
+      allow read: if isActiveMember(resource.data.clubId);
       
-      // 생성: 로그인 필수
-      allow create: if isSignedIn();
+      // 생성: owner/admin만
+      allow create: if isClubAdmin(request.resource.data.clubId);
       
-      // 수정: 로그인 필수 (scorer 역할은 앱에서 체크)
-      allow update: if isSignedIn();
+      // 수정: owner/admin/scorer만 (점수 기록)
+      allow update: if canScoreInClub(resource.data.clubId);
       
-      // 삭제: 로그인 필수
-      allow delete: if isSignedIn();
+      // 삭제: owner/admin만
+      allow delete: if isClubAdmin(resource.data.clubId);
     }
 
     // 경기 이벤트 (스코어 로그)
     match /matchEvents/{eventId} {
-      // 조회: 로그인 필수
+      // 조회: 로그인 필수 (클럽 멤버십은 경기 문서에서 체크)
       allow read: if isSignedIn();
       
-      // 생성: 로그인 필수
+      // 생성: 로그인 필수, scorerUid가 본인
       allow create: if isSignedIn()
         && request.resource.data.scorerUid == request.auth.uid;
       

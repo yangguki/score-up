@@ -1,6 +1,11 @@
 /**
  * Firestore 클럽/토너먼트/대진표/경기 데이터 관리
  * Spark 무료 플랜용 - 읽기 최소화, 배치 쓰기 사용
+ *
+ * 클럽 가입 흐름:
+ * 1. 클럽 생성 시 6자리 인증번호 생성 → joinCodes/{code} 문서에 clubId 저장
+ * 2. 가입 시 인증번호 + 닉네임 입력 → joinCodes/{code}로 clubId 조회 → 멤버 문서 생성
+ * 3. 보안: joinCodes는 정확한 코드로만 get 가능 (list 불가)
  */
 
 import {
@@ -33,7 +38,6 @@ import type {
   TournamentFormat,
   ParticipantStatus,
 } from "@score-up/domain";
-import { generateInviteCode } from "@score-up/domain";
 
 function uuid(): string {
   return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
@@ -41,6 +45,15 @@ function uuid(): string {
     const v = c === "x" ? r : (r & 0x3) | 0x8;
     return v.toString(16);
   });
+}
+
+function generateJoinCode(): string {
+  const chars = "0123456789";
+  let code = "";
+  for (let i = 0; i < 6; i++) {
+    code += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return code;
 }
 
 export function isFirestoreEnabled(): boolean {
@@ -51,7 +64,9 @@ export async function createClub(input: {
   name: string;
   sportId: string;
   venue?: string;
-}): Promise<{ ok: boolean; club?: FirebaseClub; error?: string }> {
+  nickname: string;
+  requireApproval?: boolean;
+}): Promise<{ ok: boolean; club?: FirebaseClub; joinCode?: string; error?: string }> {
   const db = getFirebaseFirestore();
   const user = getCurrentUser();
   if (!db || !user) {
@@ -59,24 +74,26 @@ export async function createClub(input: {
   }
 
   const clubId = uuid();
+  const joinCode = generateJoinCode();
   const now = Date.now();
   const club: FirebaseClub = {
     id: clubId,
     name: input.name,
     sportId: input.sportId,
     venue: input.venue,
-    inviteCode: generateInviteCode(),
+    inviteCode: joinCode,
     ownerUid: user.uid,
     createdAt: now,
     updatedAt: now,
+    requireApproval: input.requireApproval ?? false,
   };
 
+  const memberId = `${clubId}_${user.uid}`;
   const member: FirebaseClubMember = {
-    id: uuid(),
+    id: memberId,
     clubId,
     uid: user.uid,
-    displayName: user.displayName || user.email || "소유자",
-    email: user.email || undefined,
+    displayName: input.nickname,
     role: "owner",
     status: "active",
     joinedAt: now,
@@ -86,45 +103,150 @@ export async function createClub(input: {
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, "clubs", clubId), club);
-    batch.set(doc(db, "clubMembers", member.id), member);
+    batch.set(doc(db, "clubMembers", memberId), member);
+    batch.set(doc(db, "joinCodes", joinCode), { clubId, createdAt: now });
     await batch.commit();
-    return { ok: true, club };
+    return { ok: true, club, joinCode };
   } catch (err) {
     console.error("[Firestore] 클럽 생성 실패:", err);
     return { ok: false, error: "클럽 생성에 실패했습니다." };
   }
 }
 
-export async function getClubByInviteCode(inviteCode: string): Promise<FirebaseClub | null> {
-  const db = getFirebaseFirestore();
-  if (!db) return null;
-
-  try {
-    const q = query(collection(db, "clubs"), where("inviteCode", "==", inviteCode.toUpperCase()));
-    const snap = await getDocs(q);
-    if (snap.empty) return null;
-    return snap.docs[0]!.data() as FirebaseClub;
-  } catch (err) {
-    console.error("[Firestore] 초대 코드 조회 실패:", err);
-    return null;
-  }
-}
-
-export async function requestJoinClub(clubId: string): Promise<{ ok: boolean; error?: string }> {
+export async function regenerateJoinCode(clubId: string): Promise<{ ok: boolean; joinCode?: string; error?: string }> {
   const db = getFirebaseFirestore();
   const user = getCurrentUser();
   if (!db || !user) {
     return { ok: false, error: "로그인이 필요합니다." };
   }
 
-  const existingQ = query(
-    collection(db, "clubMembers"),
-    where("clubId", "==", clubId),
-    where("uid", "==", user.uid)
-  );
-  const existingSnap = await getDocs(existingQ);
-  if (!existingSnap.empty) {
-    const existing = existingSnap.docs[0]!.data() as FirebaseClubMember;
+  try {
+    const clubSnap = await getDoc(doc(db, "clubs", clubId));
+    if (!clubSnap.exists()) {
+      return { ok: false, error: "클럽을 찾을 수 없습니다." };
+    }
+    const club = clubSnap.data() as FirebaseClub;
+    const oldCode = club.inviteCode;
+
+    const newCode = generateJoinCode();
+    const now = Date.now();
+
+    const batch = writeBatch(db);
+    if (oldCode) {
+      batch.delete(doc(db, "joinCodes", oldCode));
+    }
+    batch.set(doc(db, "joinCodes", newCode), { clubId, createdAt: now });
+    batch.update(doc(db, "clubs", clubId), { inviteCode: newCode, updatedAt: now });
+    await batch.commit();
+
+    return { ok: true, joinCode: newCode };
+  } catch (err) {
+    console.error("[Firestore] 인증번호 재생성 실패:", err);
+    return { ok: false, error: "인증번호 재생성에 실패했습니다." };
+  }
+}
+
+export async function getClubIdByJoinCode(joinCode: string): Promise<string | null> {
+  const db = getFirebaseFirestore();
+  if (!db) return null;
+
+  try {
+    const codeDoc = await getDoc(doc(db, "joinCodes", joinCode));
+    if (!codeDoc.exists()) return null;
+    return codeDoc.data().clubId as string;
+  } catch (err) {
+    console.error("[Firestore] 인증번호 조회 실패:", err);
+    return null;
+  }
+}
+
+export async function joinClubWithCode(
+  joinCode: string,
+  nickname: string
+): Promise<{ ok: boolean; clubId?: string; error?: string }> {
+  const db = getFirebaseFirestore();
+  const user = getCurrentUser();
+  if (!db || !user) {
+    return { ok: false, error: "로그인이 필요합니다." };
+  }
+
+  if (!nickname.trim()) {
+    return { ok: false, error: "닉네임을 입력해 주세요." };
+  }
+
+  const clubId = await getClubIdByJoinCode(joinCode);
+  if (!clubId) {
+    return { ok: false, error: "인증번호가 올바르지 않습니다." };
+  }
+
+  const memberId = `${clubId}_${user.uid}`;
+  const existingSnap = await getDoc(doc(db, "clubMembers", memberId));
+  if (existingSnap.exists()) {
+    const existing = existingSnap.data() as FirebaseClubMember;
+    if (existing.status === "active") {
+      return { ok: false, error: "이미 클럽 멤버입니다." };
+    }
+    if (existing.status === "pending") {
+      return { ok: false, error: "이미 가입 신청 중입니다." };
+    }
+  }
+
+  const clubSnap = await getDoc(doc(db, "clubs", clubId));
+  if (!clubSnap.exists()) {
+    return { ok: false, error: "클럽을 찾을 수 없습니다." };
+  }
+  const club = clubSnap.data() as FirebaseClub;
+  const requireApproval = club.requireApproval ?? false;
+
+  const now = Date.now();
+  const member: FirebaseClubMember = {
+    id: memberId,
+    clubId,
+    uid: user.uid,
+    displayName: nickname.trim(),
+    role: "member",
+    status: requireApproval ? "pending" : "active",
+    joinedAt: now,
+    updatedAt: now,
+  };
+
+  try {
+    await setDoc(doc(db, "clubMembers", memberId), member);
+    return { ok: true, clubId };
+  } catch (err) {
+    console.error("[Firestore] 클럽 가입 실패:", err);
+    return { ok: false, error: "클럽 가입에 실패했습니다." };
+  }
+}
+
+export async function getClubByInviteCode(inviteCode: string): Promise<FirebaseClub | null> {
+  const clubId = await getClubIdByJoinCode(inviteCode);
+  if (!clubId) return null;
+
+  const db = getFirebaseFirestore();
+  if (!db) return null;
+
+  try {
+    const clubSnap = await getDoc(doc(db, "clubs", clubId));
+    if (!clubSnap.exists()) return null;
+    return clubSnap.data() as FirebaseClub;
+  } catch (err) {
+    console.error("[Firestore] 클럽 조회 실패:", err);
+    return null;
+  }
+}
+
+export async function requestJoinClub(clubId: string, nickname: string): Promise<{ ok: boolean; error?: string }> {
+  const db = getFirebaseFirestore();
+  const user = getCurrentUser();
+  if (!db || !user) {
+    return { ok: false, error: "로그인이 필요합니다." };
+  }
+
+  const memberId = `${clubId}_${user.uid}`;
+  const existingSnap = await getDoc(doc(db, "clubMembers", memberId));
+  if (existingSnap.exists()) {
+    const existing = existingSnap.data() as FirebaseClubMember;
     if (existing.status === "active") {
       return { ok: false, error: "이미 클럽 멤버입니다." };
     }
@@ -135,11 +257,10 @@ export async function requestJoinClub(clubId: string): Promise<{ ok: boolean; er
 
   const now = Date.now();
   const member: FirebaseClubMember = {
-    id: uuid(),
+    id: memberId,
     clubId,
     uid: user.uid,
-    displayName: user.displayName || user.email || "멤버",
-    email: user.email || undefined,
+    displayName: nickname || "멤버",
     role: "member",
     status: "pending",
     joinedAt: now,
@@ -147,7 +268,7 @@ export async function requestJoinClub(clubId: string): Promise<{ ok: boolean; er
   };
 
   try {
-    await setDoc(doc(db, "clubMembers", member.id), member);
+    await setDoc(doc(db, "clubMembers", memberId), member);
     return { ok: true };
   } catch (err) {
     console.error("[Firestore] 가입 신청 실패:", err);
