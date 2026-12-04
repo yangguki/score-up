@@ -1,11 +1,15 @@
 /**
  * Firestore 클럽/토너먼트/대진표/경기 데이터 관리
- * Spark 무료 플랜용 - 읽기 최소화, 배치 쓰기 사용
  *
- * 클럽 가입 흐름:
- * 1. 클럽 생성 시 6자리 인증번호 생성 → joinCodes/{code} 문서에 clubId 저장
- * 2. 가입 시 인증번호 + 닉네임 입력 → joinCodes/{code}로 clubId 조회 → 멤버 문서 생성
- * 3. 보안: joinCodes는 정확한 코드로만 get 가능 (list 불가)
+ * 경로 (쿼리가 보안 규칙을 통과하도록 클럽 아래에 둔다):
+ * - joinCodes/{code}
+ * - clubs/{clubId}
+ * - clubs/{clubId}/members/{uid}
+ * - users/{uid}/memberships/{clubId}
+ * - clubs/{clubId}/tournaments/{tournamentId}
+ * - clubs/{clubId}/tournaments/{tournamentId}/participants/{participantId}
+ * - clubs/{clubId}/tournaments/{tournamentId}/slots/{slotId}
+ * - clubs/{clubId}/tournaments/{tournamentId}/matches/{matchId}
  */
 
 import {
@@ -15,28 +19,23 @@ import {
   getDocs,
   setDoc,
   updateDoc,
-  deleteDoc,
   query,
   where,
-  orderBy,
   onSnapshot,
   writeBatch,
-  serverTimestamp,
   type Unsubscribe,
-  type DocumentReference,
 } from "firebase/firestore";
+import { advanceWinner, type FirebaseBracketSlot } from "@score-up/domain";
 import { getFirebaseFirestore, isFirebaseEnabled } from "./firebase";
-import { getCurrentUser } from "./firebase-auth";
+import { getCurrentUser, getStoredNickname } from "./firebase-auth";
 import type {
   FirebaseClub,
   FirebaseClubMember,
   FirebaseClubRole,
   FirebaseTournament,
   FirebaseParticipant,
-  FirebaseBracketSlot,
   FirebaseBracketMatch,
   TournamentFormat,
-  ParticipantStatus,
 } from "@score-up/domain";
 
 function uuid(): string {
@@ -54,6 +53,20 @@ function generateJoinCode(): string {
     code += chars.charAt(Math.floor(Math.random() * chars.length));
   }
   return code;
+}
+
+function withoutUndefined<T extends Record<string, unknown>>(value: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (item !== undefined) out[key] = item;
+  }
+  return out as T;
+}
+
+function errorMessage(err: unknown, fallback: string): string {
+  console.error(`[Firestore] ${fallback}`, err);
+  if (err instanceof Error && err.message) return err.message;
+  return fallback;
 }
 
 export function isFirestoreEnabled(): boolean {
@@ -76,6 +89,7 @@ export async function createClub(input: {
   const clubId = uuid();
   const joinCode = generateJoinCode();
   const now = Date.now();
+  const requireApproval = input.requireApproval ?? false;
   const club: FirebaseClub = {
     id: clubId,
     name: input.name,
@@ -85,12 +99,11 @@ export async function createClub(input: {
     ownerUid: user.uid,
     createdAt: now,
     updatedAt: now,
-    requireApproval: input.requireApproval ?? false,
+    requireApproval,
   };
 
-  const memberId = `${clubId}_${user.uid}`;
   const member: FirebaseClubMember = {
-    id: memberId,
+    id: user.uid,
     clubId,
     uid: user.uid,
     displayName: input.nickname,
@@ -102,14 +115,25 @@ export async function createClub(input: {
 
   try {
     const batch = writeBatch(db);
-    batch.set(doc(db, "clubs", clubId), club);
-    batch.set(doc(db, "clubMembers", memberId), member);
-    batch.set(doc(db, "joinCodes", joinCode), { clubId, createdAt: now });
+    batch.set(doc(db, "clubs", clubId), withoutUndefined(club as unknown as Record<string, unknown>));
+    batch.set(doc(db, "clubs", clubId, "members", user.uid), member);
+    batch.set(doc(db, "users", user.uid, "memberships", clubId), {
+      clubId,
+      role: "owner",
+      status: "active",
+      updatedAt: now,
+    });
+    batch.set(doc(db, "joinCodes", joinCode), {
+      clubId,
+      clubName: input.name,
+      sportId: input.sportId,
+      requireApproval,
+      createdAt: now,
+    });
     await batch.commit();
     return { ok: true, club, joinCode };
   } catch (err) {
-    console.error("[Firestore] 클럽 생성 실패:", err);
-    return { ok: false, error: "클럽 생성에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "클럽 생성에 실패했습니다.") };
   }
 }
 
@@ -127,7 +151,6 @@ export async function regenerateJoinCode(clubId: string): Promise<{ ok: boolean;
     }
     const club = clubSnap.data() as FirebaseClub;
     const oldCode = club.inviteCode;
-
     const newCode = generateJoinCode();
     const now = Date.now();
 
@@ -135,14 +158,19 @@ export async function regenerateJoinCode(clubId: string): Promise<{ ok: boolean;
     if (oldCode) {
       batch.delete(doc(db, "joinCodes", oldCode));
     }
-    batch.set(doc(db, "joinCodes", newCode), { clubId, createdAt: now });
+    batch.set(doc(db, "joinCodes", newCode), {
+      clubId,
+      clubName: club.name,
+      sportId: club.sportId,
+      requireApproval: club.requireApproval === true,
+      createdAt: now,
+    });
     batch.update(doc(db, "clubs", clubId), { inviteCode: newCode, updatedAt: now });
     await batch.commit();
 
     return { ok: true, joinCode: newCode };
   } catch (err) {
-    console.error("[Firestore] 인증번호 재생성 실패:", err);
-    return { ok: false, error: "인증번호 재생성에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "인증번호 재생성에 실패했습니다.") };
   }
 }
 
@@ -162,7 +190,7 @@ export async function getClubIdByJoinCode(joinCode: string): Promise<string | nu
 
 export async function joinClubWithCode(
   joinCode: string,
-  nickname: string
+  nickname: string,
 ): Promise<{ ok: boolean; clubId?: string; error?: string }> {
   const db = getFirebaseFirestore();
   const user = getCurrentUser();
@@ -174,156 +202,150 @@ export async function joinClubWithCode(
     return { ok: false, error: "닉네임을 입력해 주세요." };
   }
 
-  const clubId = await getClubIdByJoinCode(joinCode);
-  if (!clubId) {
-    return { ok: false, error: "인증번호가 올바르지 않습니다." };
-  }
-
-  const memberId = `${clubId}_${user.uid}`;
-  const existingSnap = await getDoc(doc(db, "clubMembers", memberId));
-  if (existingSnap.exists()) {
-    const existing = existingSnap.data() as FirebaseClubMember;
-    if (existing.status === "active") {
-      return { ok: false, error: "이미 클럽 멤버입니다." };
-    }
-    if (existing.status === "pending") {
-      return { ok: false, error: "이미 가입 신청 중입니다." };
-    }
-  }
-
-  const clubSnap = await getDoc(doc(db, "clubs", clubId));
-  if (!clubSnap.exists()) {
-    return { ok: false, error: "클럽을 찾을 수 없습니다." };
-  }
-  const club = clubSnap.data() as FirebaseClub;
-  const requireApproval = club.requireApproval ?? false;
-
-  const now = Date.now();
-  const member: FirebaseClubMember = {
-    id: memberId,
-    clubId,
-    uid: user.uid,
-    displayName: nickname.trim(),
-    role: "member",
-    status: requireApproval ? "pending" : "active",
-    joinedAt: now,
-    updatedAt: now,
-  };
-
   try {
-    await setDoc(doc(db, "clubMembers", memberId), member);
+    const codeSnap = await getDoc(doc(db, "joinCodes", joinCode));
+    if (!codeSnap.exists()) {
+      return { ok: false, error: "인증번호가 올바르지 않습니다." };
+    }
+    const codeData = codeSnap.data();
+    const clubId = codeData.clubId as string;
+    const requireApproval = codeData.requireApproval === true;
+
+    const memberRef = doc(db, "clubs", clubId, "members", user.uid);
+    const existingSnap = await getDoc(memberRef);
+    if (existingSnap.exists()) {
+      const existing = existingSnap.data() as FirebaseClubMember;
+      if (existing.status === "active") {
+        return { ok: false, error: "이미 클럽 멤버입니다." };
+      }
+      if (existing.status === "pending") {
+        return { ok: false, error: "이미 가입 신청 중입니다." };
+      }
+    }
+
+    const now = Date.now();
+    const status = requireApproval ? "pending" : "active";
+    const member: FirebaseClubMember & { inviteCode: string } = {
+      id: user.uid,
+      clubId,
+      uid: user.uid,
+      displayName: nickname.trim(),
+      role: "member",
+      status,
+      joinedAt: now,
+      updatedAt: now,
+      inviteCode: joinCode,
+    };
+
+    const batch = writeBatch(db);
+    batch.set(memberRef, member);
+    batch.set(doc(db, "users", user.uid, "memberships", clubId), {
+      clubId,
+      role: "member",
+      status,
+      updatedAt: now,
+    });
+    await batch.commit();
     return { ok: true, clubId };
   } catch (err) {
-    console.error("[Firestore] 클럽 가입 실패:", err);
-    return { ok: false, error: "클럽 가입에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "클럽 가입에 실패했습니다.") };
   }
 }
 
 export async function getClubByInviteCode(inviteCode: string): Promise<FirebaseClub | null> {
-  const clubId = await getClubIdByJoinCode(inviteCode);
-  if (!clubId) return null;
-
   const db = getFirebaseFirestore();
   if (!db) return null;
 
   try {
-    const clubSnap = await getDoc(doc(db, "clubs", clubId));
-    if (!clubSnap.exists()) return null;
-    return clubSnap.data() as FirebaseClub;
+    const codeDoc = await getDoc(doc(db, "joinCodes", inviteCode));
+    if (!codeDoc.exists()) return null;
+    const data = codeDoc.data();
+    const now = typeof data.createdAt === "number" ? data.createdAt : Date.now();
+    return {
+      id: data.clubId as string,
+      name: (data.clubName as string) || "클럽",
+      sportId: (data.sportId as string) || "",
+      inviteCode,
+      ownerUid: "",
+      createdAt: now,
+      updatedAt: now,
+      requireApproval: data.requireApproval === true,
+    };
   } catch (err) {
     console.error("[Firestore] 클럽 조회 실패:", err);
     return null;
   }
 }
 
-export async function requestJoinClub(clubId: string, nickname: string): Promise<{ ok: boolean; error?: string }> {
-  const db = getFirebaseFirestore();
-  const user = getCurrentUser();
-  if (!db || !user) {
-    return { ok: false, error: "로그인이 필요합니다." };
-  }
-
-  const memberId = `${clubId}_${user.uid}`;
-  const existingSnap = await getDoc(doc(db, "clubMembers", memberId));
-  if (existingSnap.exists()) {
-    const existing = existingSnap.data() as FirebaseClubMember;
-    if (existing.status === "active") {
-      return { ok: false, error: "이미 클럽 멤버입니다." };
-    }
-    if (existing.status === "pending") {
-      return { ok: false, error: "이미 가입 신청 중입니다." };
-    }
-  }
-
-  const now = Date.now();
-  const member: FirebaseClubMember = {
-    id: memberId,
-    clubId,
-    uid: user.uid,
-    displayName: nickname || "멤버",
-    role: "member",
-    status: "pending",
-    joinedAt: now,
-    updatedAt: now,
-  };
-
-  try {
-    await setDoc(doc(db, "clubMembers", memberId), member);
-    return { ok: true };
-  } catch (err) {
-    console.error("[Firestore] 가입 신청 실패:", err);
-    return { ok: false, error: "가입 신청에 실패했습니다." };
-  }
+export async function requestJoinClub(
+  _clubId: string,
+  _nickname: string,
+): Promise<{ ok: boolean; error?: string }> {
+  return { ok: false, error: "인증번호로 가입해 주세요." };
 }
 
 export async function decideJoinRequest(
-  memberId: string,
-  accept: boolean
+  clubId: string,
+  memberUid: string,
+  accept: boolean,
 ): Promise<{ ok: boolean; error?: string }> {
   const db = getFirebaseFirestore();
   if (!db) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
 
+  const status = accept ? "active" : "rejected";
+  const now = Date.now();
   try {
-    const ref = doc(db, "clubMembers", memberId);
-    await updateDoc(ref, {
-      status: accept ? "active" : "rejected",
-      updatedAt: Date.now(),
-    });
+    const batch = writeBatch(db);
+    batch.update(doc(db, "clubs", clubId, "members", memberUid), { status, updatedAt: now });
+    batch.set(
+      doc(db, "users", memberUid, "memberships", clubId),
+      { clubId, status, updatedAt: now },
+      { merge: true },
+    );
+    await batch.commit();
     return { ok: true };
   } catch (err) {
-    console.error("[Firestore] 가입 결정 실패:", err);
-    return { ok: false, error: "처리에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "처리에 실패했습니다.") };
   }
 }
 
 export async function updateMemberRole(
-  memberId: string,
-  role: FirebaseClubRole
+  clubId: string,
+  memberUid: string,
+  role: FirebaseClubRole,
 ): Promise<{ ok: boolean; error?: string }> {
   const db = getFirebaseFirestore();
   if (!db) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
 
   try {
-    const ref = doc(db, "clubMembers", memberId);
-    await updateDoc(ref, { role, updatedAt: Date.now() });
+    const now = Date.now();
+    const batch = writeBatch(db);
+    batch.update(doc(db, "clubs", clubId, "members", memberUid), { role, updatedAt: now });
+    batch.set(doc(db, "users", memberUid, "memberships", clubId), { role, updatedAt: now }, { merge: true });
+    await batch.commit();
     return { ok: true };
   } catch (err) {
-    console.error("[Firestore] 역할 변경 실패:", err);
-    return { ok: false, error: "역할 변경에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "역할 변경에 실패했습니다.") };
   }
 }
 
-export async function removeMember(memberId: string): Promise<{ ok: boolean; error?: string }> {
+export async function removeMember(clubId: string, memberUid: string): Promise<{ ok: boolean; error?: string }> {
   const db = getFirebaseFirestore();
   if (!db) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
 
   try {
-    const ref = doc(db, "clubMembers", memberId);
-    await updateDoc(ref, { status: "removed", updatedAt: Date.now() });
+    const now = Date.now();
+    const batch = writeBatch(db);
+    batch.update(doc(db, "clubs", clubId, "members", memberUid), { status: "removed", updatedAt: now });
+    batch.set(
+      doc(db, "users", memberUid, "memberships", clubId),
+      { status: "removed", updatedAt: now },
+      { merge: true },
+    );
+    await batch.commit();
     return { ok: true };
   } catch (err) {
-    console.error("[Firestore] 멤버 제외 실패:", err);
-    return { ok: false, error: "멤버 제외에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "멤버 제외에 실패했습니다.") };
   }
 }
 
@@ -360,36 +382,35 @@ export async function createTournament(input: {
   };
 
   try {
-    await setDoc(doc(db, "tournaments", tournamentId), tournament);
+    await setDoc(doc(db, "clubs", input.clubId, "tournaments", tournamentId), tournament);
     return { ok: true, tournament };
   } catch (err) {
-    console.error("[Firestore] 대회 생성 실패:", err);
-    return { ok: false, error: "대회 생성에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "대회 생성에 실패했습니다.") };
   }
 }
 
 export async function updateTournamentStatus(
+  clubId: string,
   tournamentId: string,
-  status: FirebaseTournament["status"]
+  status: FirebaseTournament["status"],
 ): Promise<{ ok: boolean; error?: string }> {
   const db = getFirebaseFirestore();
   if (!db) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
 
   try {
-    await updateDoc(doc(db, "tournaments", tournamentId), {
+    await updateDoc(doc(db, "clubs", clubId, "tournaments", tournamentId), {
       status,
       updatedAt: Date.now(),
     });
     return { ok: true };
   } catch (err) {
-    console.error("[Firestore] 대회 상태 변경 실패:", err);
-    return { ok: false, error: "대회 상태 변경에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "대회 상태 변경에 실패했습니다.") };
   }
 }
 
 export async function applyToTournament(
   tournamentId: string,
-  clubId: string
+  clubId: string,
 ): Promise<{ ok: boolean; error?: string }> {
   const db = getFirebaseFirestore();
   const user = getCurrentUser();
@@ -397,11 +418,8 @@ export async function applyToTournament(
     return { ok: false, error: "로그인이 필요합니다." };
   }
 
-  const existingQ = query(
-    collection(db, "participants"),
-    where("tournamentId", "==", tournamentId),
-    where("uid", "==", user.uid)
-  );
+  const participants = collection(db, "clubs", clubId, "tournaments", tournamentId, "participants");
+  const existingQ = query(participants, where("uid", "==", user.uid));
   const existingSnap = await getDocs(existingQ);
   if (!existingSnap.empty) {
     const existing = existingSnap.docs[0]!.data() as FirebaseParticipant;
@@ -417,17 +435,16 @@ export async function applyToTournament(
     clubId,
     type: "member",
     uid: user.uid,
-    displayName: user.displayName || user.email || "참가자",
+    displayName: getStoredNickname() || "참가자",
     status: "applied",
     appliedAt: now,
   };
 
   try {
-    await setDoc(doc(db, "participants", participant.id), participant);
+    await setDoc(doc(participants, participant.id), participant);
     return { ok: true };
   } catch (err) {
-    console.error("[Firestore] 참가 신청 실패:", err);
-    return { ok: false, error: "참가 신청에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "참가 신청에 실패했습니다.") };
   }
 }
 
@@ -462,7 +479,10 @@ export async function addExternalParticipant(input: {
       decidedAt: now,
       decidedByUid: user.uid,
     };
-    batch.set(doc(db, "participants", participant.id), participant);
+    batch.set(
+      doc(db, "clubs", input.clubId, "tournaments", input.tournamentId, "participants", participant.id),
+      participant,
+    );
     count++;
   }
 
@@ -474,14 +494,15 @@ export async function addExternalParticipant(input: {
     await batch.commit();
     return { ok: true, count };
   } catch (err) {
-    console.error("[Firestore] 외부 참가자 추가 실패:", err);
-    return { ok: false, count: 0, error: "외부 참가자 추가에 실패했습니다." };
+    return { ok: false, count: 0, error: errorMessage(err, "외부 참가자 추가에 실패했습니다.") };
   }
 }
 
 export async function decideParticipant(
+  clubId: string,
+  tournamentId: string,
   participantId: string,
-  accept: boolean
+  accept: boolean,
 ): Promise<{ ok: boolean; error?: string }> {
   const db = getFirebaseFirestore();
   const user = getCurrentUser();
@@ -490,72 +511,78 @@ export async function decideParticipant(
   }
 
   try {
-    await updateDoc(doc(db, "participants", participantId), {
+    await updateDoc(doc(db, "clubs", clubId, "tournaments", tournamentId, "participants", participantId), {
       status: accept ? "approved" : "rejected",
       decidedAt: Date.now(),
       decidedByUid: user.uid,
     });
     return { ok: true };
   } catch (err) {
-    console.error("[Firestore] 참가자 결정 실패:", err);
-    return { ok: false, error: "처리에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "처리에 실패했습니다.") };
   }
 }
 
 export async function setParticipantSeed(
+  clubId: string,
+  tournamentId: string,
   participantId: string,
-  seed: number | null
+  seed: number | null,
 ): Promise<{ ok: boolean; error?: string }> {
   const db = getFirebaseFirestore();
   if (!db) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
 
   try {
-    await updateDoc(doc(db, "participants", participantId), {
+    await updateDoc(doc(db, "clubs", clubId, "tournaments", tournamentId, "participants", participantId), {
       seed: seed ?? null,
     });
     return { ok: true };
   } catch (err) {
-    console.error("[Firestore] 시드 설정 실패:", err);
-    return { ok: false, error: "시드 설정에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "시드 설정에 실패했습니다.") };
   }
 }
 
-export async function cancelParticipation(participantId: string): Promise<{ ok: boolean; error?: string }> {
-  const db = getFirebaseFirestore();
-  if (!db) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
-
-  try {
-    await updateDoc(doc(db, "participants", participantId), {
-      status: "cancelled",
-    });
-    return { ok: true };
-  } catch (err) {
-    console.error("[Firestore] 참가 취소 실패:", err);
-    return { ok: false, error: "참가 취소에 실패했습니다." };
-  }
-}
-
-export async function saveBracket(
+export async function cancelParticipation(
+  clubId: string,
   tournamentId: string,
-  slots: FirebaseBracketSlot[]
+  participantId: string,
 ): Promise<{ ok: boolean; error?: string }> {
   const db = getFirebaseFirestore();
   if (!db) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
 
   try {
-    const batch = writeBatch(db);
+    await updateDoc(doc(db, "clubs", clubId, "tournaments", tournamentId, "participants", participantId), {
+      status: "cancelled",
+    });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: errorMessage(err, "참가 취소에 실패했습니다.") };
+  }
+}
 
-    const existingQ = query(collection(db, "bracketSlots"), where("tournamentId", "==", tournamentId));
-    const existingSnap = await getDocs(existingQ);
+export async function saveBracket(
+  clubId: string,
+  tournamentId: string,
+  slots: FirebaseBracketSlot[],
+): Promise<{ ok: boolean; error?: string }> {
+  const db = getFirebaseFirestore();
+  if (!db) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
+
+  try {
+    const slotsCol = collection(db, "clubs", clubId, "tournaments", tournamentId, "slots");
+    const existingSnap = await getDocs(slotsCol);
+    const batch = writeBatch(db);
     for (const docSnap of existingSnap.docs) {
       batch.delete(docSnap.ref);
     }
 
     for (const slot of slots) {
-      batch.set(doc(db, "bracketSlots", slot.id), { ...slot, tournamentId });
+      batch.set(
+        doc(slotsCol, slot.id),
+        withoutUndefined({ ...slot, tournamentId } as unknown as Record<string, unknown>),
+      );
     }
 
-    batch.update(doc(db, "tournaments", tournamentId), {
+    batch.update(doc(db, "clubs", clubId, "tournaments", tournamentId), {
       bracketGenerated: true,
       updatedAt: Date.now(),
     });
@@ -563,8 +590,7 @@ export async function saveBracket(
     await batch.commit();
     return { ok: true };
   } catch (err) {
-    console.error("[Firestore] 대진표 저장 실패:", err);
-    return { ok: false, error: "대진표 저장에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "대진표 저장에 실패했습니다.") };
   }
 }
 
@@ -607,26 +633,39 @@ export async function createBracketMatch(input: {
 
   try {
     const batch = writeBatch(db);
-    batch.set(doc(db, "bracketMatches", matchId), match);
-    batch.update(doc(db, "bracketSlots", input.bracketSlotId), { matchId });
+    batch.set(
+      doc(db, "clubs", input.clubId, "tournaments", input.tournamentId, "matches", matchId),
+      withoutUndefined(match as unknown as Record<string, unknown>),
+    );
+    batch.update(doc(db, "clubs", input.clubId, "tournaments", input.tournamentId, "slots", input.bracketSlotId), {
+      matchId,
+    });
     await batch.commit();
     return { ok: true, match };
   } catch (err) {
-    console.error("[Firestore] 경기 생성 실패:", err);
-    return { ok: false, error: "경기 생성에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "경기 생성에 실패했습니다.") };
   }
 }
 
+function matchRef(clubId: string, tournamentId: string, matchId: string) {
+  const db = getFirebaseFirestore();
+  if (!db) return null;
+  return doc(db, "clubs", clubId, "tournaments", tournamentId, "matches", matchId);
+}
+
 export async function updateMatchScore(
+  clubId: string,
+  tournamentId: string,
   matchId: string,
-  side: 1 | 2
+  side: 1 | 2,
 ): Promise<{ ok: boolean; error?: string }> {
   const db = getFirebaseFirestore();
   const user = getCurrentUser();
   if (!db || !user) return { ok: false, error: "로그인이 필요합니다." };
 
   try {
-    const ref = doc(db, "bracketMatches", matchId);
+    const ref = matchRef(clubId, tournamentId, matchId);
+    if (!ref) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       return { ok: false, error: "경기를 찾을 수 없습니다." };
@@ -644,20 +683,22 @@ export async function updateMatchScore(
     });
     return { ok: true };
   } catch (err) {
-    console.error("[Firestore] 점수 업데이트 실패:", err);
-    return { ok: false, error: "점수 업데이트에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "점수 업데이트에 실패했습니다.") };
   }
 }
 
 export async function undoMatchScore(
+  clubId: string,
+  tournamentId: string,
   matchId: string,
-  side: 1 | 2
+  side: 1 | 2,
 ): Promise<{ ok: boolean; error?: string }> {
   const db = getFirebaseFirestore();
   if (!db) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
 
   try {
-    const ref = doc(db, "bracketMatches", matchId);
+    const ref = matchRef(clubId, tournamentId, matchId);
+    if (!ref) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       return { ok: false, error: "경기를 찾을 수 없습니다." };
@@ -676,20 +717,22 @@ export async function undoMatchScore(
     });
     return { ok: true };
   } catch (err) {
-    console.error("[Firestore] 점수 취소 실패:", err);
-    return { ok: false, error: "점수 취소에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "점수 취소에 실패했습니다.") };
   }
 }
 
 export async function completeSet(
+  clubId: string,
+  tournamentId: string,
   matchId: string,
-  winnerSide: 1 | 2
+  winnerSide: 1 | 2,
 ): Promise<{ ok: boolean; error?: string }> {
   const db = getFirebaseFirestore();
   if (!db) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
 
   try {
-    const ref = doc(db, "bracketMatches", matchId);
+    const ref = matchRef(clubId, tournamentId, matchId);
+    if (!ref) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       return { ok: false, error: "경기를 찾을 수 없습니다." };
@@ -714,26 +757,31 @@ export async function completeSet(
     });
     return { ok: true };
   } catch (err) {
-    console.error("[Firestore] 세트 완료 실패:", err);
-    return { ok: false, error: "세트 완료에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "세트 완료에 실패했습니다.") };
   }
 }
 
 export async function completeMatch(
+  clubId: string,
+  tournamentId: string,
   matchId: string,
-  winnerId: string
+  winnerId: string,
 ): Promise<{ ok: boolean; error?: string }> {
   const db = getFirebaseFirestore();
   if (!db) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
 
   try {
-    const ref = doc(db, "bracketMatches", matchId);
+    const ref = matchRef(clubId, tournamentId, matchId);
+    if (!ref) return { ok: false, error: "Firestore가 설정되지 않았습니다." };
     const snap = await getDoc(ref);
     if (!snap.exists()) {
       return { ok: false, error: "경기를 찾을 수 없습니다." };
     }
 
     const match = snap.data() as FirebaseBracketMatch;
+    const slotsSnap = await getDocs(collection(db, "clubs", clubId, "tournaments", tournamentId, "slots"));
+    const slots = slotsSnap.docs.map((row) => row.data() as FirebaseBracketSlot);
+    const advanced = advanceWinner(slots, match.bracketSlotId, winnerId);
     const batch = writeBatch(db);
 
     batch.update(ref, {
@@ -743,21 +791,21 @@ export async function completeMatch(
       updatedAt: Date.now(),
     });
 
-    batch.update(doc(db, "bracketSlots", match.bracketSlotId), {
-      winnerId,
-    });
+    for (const slot of advanced) {
+      batch.set(
+        doc(db, "clubs", clubId, "tournaments", tournamentId, "slots", slot.id),
+        withoutUndefined({ ...slot, tournamentId } as unknown as Record<string, unknown>),
+      );
+    }
 
     await batch.commit();
     return { ok: true };
   } catch (err) {
-    console.error("[Firestore] 경기 완료 실패:", err);
-    return { ok: false, error: "경기 완료에 실패했습니다." };
+    return { ok: false, error: errorMessage(err, "경기 완료에 실패했습니다.") };
   }
 }
 
-export function subscribeToClubs(
-  callback: (clubs: FirebaseClub[]) => void
-): Unsubscribe {
+export function subscribeToClubs(callback: (clubs: FirebaseClub[]) => void): Unsubscribe {
   const db = getFirebaseFirestore();
   const user = getCurrentUser();
   if (!db || !user) {
@@ -765,33 +813,48 @@ export function subscribeToClubs(
     return () => {};
   }
 
-  const q = query(
-    collection(db, "clubMembers"),
-    where("uid", "==", user.uid),
-    where("status", "==", "active")
-  );
-
-  return onSnapshot(q, async (snap) => {
-    const clubIds = snap.docs.map((d) => (d.data() as FirebaseClubMember).clubId);
-    if (clubIds.length === 0) {
-      callback([]);
-      return;
-    }
-
+  const loadClubs = async (snap: { docs: { id: string; data: () => Record<string, unknown> }[] }) => {
     const clubs: FirebaseClub[] = [];
-    for (const clubId of clubIds) {
-      const clubSnap = await getDoc(doc(db, "clubs", clubId));
-      if (clubSnap.exists()) {
-        clubs.push(clubSnap.data() as FirebaseClub);
+    for (const membership of snap.docs) {
+      const data = membership.data();
+      if (data.status !== "active") continue;
+      const clubId = typeof data.clubId === "string" ? data.clubId : membership.id;
+      try {
+        const clubSnap = await getDoc(doc(db, "clubs", clubId));
+        if (clubSnap.exists()) clubs.push(clubSnap.data() as FirebaseClub);
+      } catch (err) {
+        console.error("[Firestore] 클럽 조회 실패:", clubId, err);
       }
     }
-    callback(clubs);
-  });
+    return clubs;
+  };
+
+  return onSnapshot(
+    collection(db, "users", user.uid, "memberships"),
+    async (snap) => {
+      if (snap.metadata.hasPendingWrites) return;
+      try {
+        const activeCount = snap.docs.filter((row) => row.data().status === "active").length;
+        let clubs = await loadClubs(snap);
+        if (clubs.length < activeCount) {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          clubs = await loadClubs(snap);
+        }
+        callback(clubs);
+      } catch (err) {
+        console.error("[Firestore] 클럽 목록 조회 실패:", err);
+      }
+    },
+    (err) => {
+      console.error("[Firestore] 클럽 목록 구독 실패:", err);
+      callback([]);
+    },
+  );
 }
 
 export function subscribeToClubMembers(
   clubId: string,
-  callback: (members: FirebaseClubMember[]) => void
+  callback: (members: FirebaseClubMember[]) => void,
 ): Unsubscribe {
   const db = getFirebaseFirestore();
   if (!db) {
@@ -799,21 +862,16 @@ export function subscribeToClubMembers(
     return () => {};
   }
 
-  const q = query(
-    collection(db, "clubMembers"),
-    where("clubId", "==", clubId),
-    orderBy("joinedAt", "asc")
-  );
-
-  return onSnapshot(q, (snap) => {
-    const members = snap.docs.map((d) => d.data() as FirebaseClubMember);
+  return onSnapshot(collection(db, "clubs", clubId, "members"), (snap) => {
+    const members = snap.docs.map((row) => row.data() as FirebaseClubMember);
+    members.sort((a, b) => a.joinedAt - b.joinedAt);
     callback(members);
   });
 }
 
 export function subscribeToTournaments(
   clubId: string,
-  callback: (tournaments: FirebaseTournament[]) => void
+  callback: (tournaments: FirebaseTournament[]) => void,
 ): Unsubscribe {
   const db = getFirebaseFirestore();
   if (!db) {
@@ -821,21 +879,17 @@ export function subscribeToTournaments(
     return () => {};
   }
 
-  const q = query(
-    collection(db, "tournaments"),
-    where("clubId", "==", clubId),
-    orderBy("createdAt", "desc")
-  );
-
-  return onSnapshot(q, (snap) => {
-    const tournaments = snap.docs.map((d) => d.data() as FirebaseTournament);
+  return onSnapshot(collection(db, "clubs", clubId, "tournaments"), (snap) => {
+    const tournaments = snap.docs.map((row) => row.data() as FirebaseTournament);
+    tournaments.sort((a, b) => b.createdAt - a.createdAt);
     callback(tournaments);
   });
 }
 
 export function subscribeToParticipants(
+  clubId: string,
   tournamentId: string,
-  callback: (participants: FirebaseParticipant[]) => void
+  callback: (participants: FirebaseParticipant[]) => void,
 ): Unsubscribe {
   const db = getFirebaseFirestore();
   if (!db) {
@@ -843,21 +897,17 @@ export function subscribeToParticipants(
     return () => {};
   }
 
-  const q = query(
-    collection(db, "participants"),
-    where("tournamentId", "==", tournamentId),
-    orderBy("appliedAt", "asc")
-  );
-
-  return onSnapshot(q, (snap) => {
-    const participants = snap.docs.map((d) => d.data() as FirebaseParticipant);
+  return onSnapshot(collection(db, "clubs", clubId, "tournaments", tournamentId, "participants"), (snap) => {
+    const participants = snap.docs.map((row) => row.data() as FirebaseParticipant);
+    participants.sort((a, b) => a.appliedAt - b.appliedAt);
     callback(participants);
   });
 }
 
 export function subscribeToBracketSlots(
+  clubId: string,
   tournamentId: string,
-  callback: (slots: FirebaseBracketSlot[]) => void
+  callback: (slots: FirebaseBracketSlot[]) => void,
 ): Unsubscribe {
   const db = getFirebaseFirestore();
   if (!db) {
@@ -865,20 +915,17 @@ export function subscribeToBracketSlots(
     return () => {};
   }
 
-  const q = query(
-    collection(db, "bracketSlots"),
-    where("tournamentId", "==", tournamentId)
-  );
-
-  return onSnapshot(q, (snap) => {
-    const slots = snap.docs.map((d) => d.data() as FirebaseBracketSlot);
+  return onSnapshot(collection(db, "clubs", clubId, "tournaments", tournamentId, "slots"), (snap) => {
+    const slots = snap.docs.map((row) => row.data() as FirebaseBracketSlot);
     callback(slots.sort((a, b) => a.round - b.round || a.position - b.position));
   });
 }
 
 export function subscribeToBracketMatch(
+  clubId: string,
+  tournamentId: string,
   matchId: string,
-  callback: (match: FirebaseBracketMatch | null) => void
+  callback: (match: FirebaseBracketMatch | null) => void,
 ): Unsubscribe {
   const db = getFirebaseFirestore();
   if (!db) {
@@ -886,18 +933,15 @@ export function subscribeToBracketMatch(
     return () => {};
   }
 
-  return onSnapshot(doc(db, "bracketMatches", matchId), (snap) => {
-    if (snap.exists()) {
-      callback(snap.data() as FirebaseBracketMatch);
-    } else {
-      callback(null);
-    }
+  return onSnapshot(doc(db, "clubs", clubId, "tournaments", tournamentId, "matches", matchId), (snap) => {
+    callback(snap.exists() ? (snap.data() as FirebaseBracketMatch) : null);
   });
 }
 
 export function subscribeToBracketMatches(
+  clubId: string,
   tournamentId: string,
-  callback: (matches: FirebaseBracketMatch[]) => void
+  callback: (matches: FirebaseBracketMatch[]) => void,
 ): Unsubscribe {
   const db = getFirebaseFirestore();
   if (!db) {
@@ -905,13 +949,15 @@ export function subscribeToBracketMatches(
     return () => {};
   }
 
-  const q = query(
-    collection(db, "bracketMatches"),
-    where("tournamentId", "==", tournamentId)
-  );
-
-  return onSnapshot(q, (snap) => {
-    const matches = snap.docs.map((d) => d.data() as FirebaseBracketMatch);
+  return onSnapshot(collection(db, "clubs", clubId, "tournaments", tournamentId, "matches"), (snap) => {
+    const matches = snap.docs.map((row) => row.data() as FirebaseBracketMatch);
     callback(matches.sort((a, b) => a.round - b.round || a.position - b.position));
   });
+}
+
+export async function getTournament(clubId: string, tournamentId: string): Promise<FirebaseTournament | null> {
+  const db = getFirebaseFirestore();
+  if (!db) return null;
+  const snap = await getDoc(doc(db, "clubs", clubId, "tournaments", tournamentId));
+  return snap.exists() ? (snap.data() as FirebaseTournament) : null;
 }

@@ -20,6 +20,26 @@ import {
   emptyVolleyballSnapshot,
 } from "@score-up/domain";
 
+export function createEmptyState(): AppData {
+  return {
+    competitions: [],
+    teams: [],
+    players: [],
+    matches: [],
+    brackets: [],
+    accountId: null,
+    accounts: [],
+    clubs: [],
+    clubMembers: [],
+    sessions: [],
+    sessionVotes: [],
+    sessionGuests: [],
+    sessionAssignments: [],
+    challenges: [],
+    ladderMatches: [],
+  };
+}
+
 const RULES = BASKETBALL_CLUB_PRESET.rules;
 const VB_RULES = VOLLEYBALL_CLUB_PRESET.rules;
 const TT_RULES = TABLE_TENNIS_CLUB_PRESET.rules;

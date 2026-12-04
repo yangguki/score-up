@@ -28,7 +28,7 @@ export default function PrivacyScreen() {
             <P>• 앱 설정 (홈 시안, UI 설정)</P>
           </View>
           <P muted style={{ marginTop: 12 }}>
-            설정 → 「시드 데이터로 되돌리기」로 언제든 초기화할 수 있습니다.
+            설정 → 「이 기기 기록 지우기」로 이 브라우저의 기록을 지울 수 있습니다.
           </P>
         </Card>
 

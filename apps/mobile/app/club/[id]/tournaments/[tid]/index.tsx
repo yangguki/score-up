@@ -4,25 +4,26 @@ import { ScrollView, View, ActivityIndicator, TextInput, Pressable } from "react
 import {
   type FirebaseTournament,
   type FirebaseParticipant,
-  type FirebaseBracketSlot,
+  type FirebaseClubMember,
+  advanceWinner,
   generateSingleEliminationBracket,
 } from "@score-up/domain";
 import { Btn, Card, H, P, Pill, Screen, SectionHead } from "@/components/ui";
-import { confirmAction } from "@/lib/confirm";
 import { useAuthStore } from "@/store/auth-store";
-import { isAuthEnabled, getCurrentUser } from "@/lib/firebase-auth";
+import { isAuthEnabled } from "@/lib/firebase-auth";
 import {
   isFirestoreEnabled,
   subscribeToParticipants,
-  subscribeToBracketSlots,
+  subscribeToClubMembers,
   applyToTournament,
   addExternalParticipant,
   decideParticipant,
   updateTournamentStatus,
   saveBracket,
+  getTournament,
 } from "@/lib/firestore";
 import { getFirebaseFirestore } from "@/lib/firebase";
-import { doc, getDoc, updateDoc } from "firebase/firestore";
+import { doc, updateDoc } from "firebase/firestore";
 import { colors, space } from "@/theme/tokens";
 
 export default function TournamentDetailScreen() {
@@ -32,7 +33,7 @@ export default function TournamentDetailScreen() {
 
   const [tournament, setTournament] = useState<FirebaseTournament | null>(null);
   const [participants, setParticipants] = useState<FirebaseParticipant[]>([]);
-  const [bracketSlots, setBracketSlots] = useState<FirebaseBracketSlot[]>([]);
+  const [members, setMembers] = useState<FirebaseClubMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [externalNames, setExternalNames] = useState("");
   const [error, setError] = useState("");
@@ -46,18 +47,10 @@ export default function TournamentDetailScreen() {
       return;
     }
 
-    const db = getFirebaseFirestore();
-    if (!db) {
-      setLoading(false);
-      return;
-    }
-
     const loadTournament = async () => {
       try {
-        const snap = await getDoc(doc(db, "tournaments", tid));
-        if (snap.exists()) {
-          setTournament(snap.data() as FirebaseTournament);
-        }
+        const row = await getTournament(id, tid);
+        setTournament(row);
       } catch (err) {
         console.error("[Tournament] 조회 실패:", err);
       }
@@ -66,21 +59,20 @@ export default function TournamentDetailScreen() {
 
     loadTournament();
 
-    const unsubParticipants = subscribeToParticipants(tid, (list) => {
+    const unsubParticipants = subscribeToParticipants(id, tid, (list) => {
       setParticipants(list);
     });
 
-    const unsubBracket = subscribeToBracketSlots(tid, (slots) => {
-      setBracketSlots(slots);
-    });
+    const unsubMembers = subscribeToClubMembers(id, setMembers);
 
     return () => {
       unsubParticipants();
-      unsubBracket();
+      unsubMembers();
     };
-  }, [isFirebase, firebaseInitialized, tid]);
+  }, [isFirebase, firebaseInitialized, tid, id]);
 
-  const isOwnerOrAdmin = true;
+  const mine = members.find((member) => member.uid === firebaseUser?.uid && member.status === "active");
+  const isOwnerOrAdmin = mine?.role === "owner" || mine?.role === "admin";
   const myParticipation = participants.find((p) => p.uid === firebaseUser?.uid);
   const approvedParticipants = participants.filter((p) => p.status === "approved");
   const appliedParticipants = participants.filter((p) => p.status === "applied");
@@ -110,7 +102,7 @@ export default function TournamentDetailScreen() {
   };
 
   const handleDecide = async (participantId: string, accept: boolean) => {
-    const result = await decideParticipant(participantId, accept);
+    const result = await decideParticipant(id!, tid!, participantId, accept);
     if (!result.ok) {
       setError(result.error || "처리에 실패했습니다.");
     }
@@ -118,7 +110,7 @@ export default function TournamentDetailScreen() {
 
   const handleStartRegistration = async () => {
     if (!tid) return;
-    const result = await updateTournamentStatus(tid, "registration");
+    const result = await updateTournamentStatus(id!, tid, "registration");
     if (result.ok) {
       setTournament((prev) => prev ? { ...prev, status: "registration" } : null);
     }
@@ -137,12 +129,22 @@ export default function TournamentDetailScreen() {
     }));
 
     const result = generateSingleEliminationBracket(bracketParticipants, { mode: "seeded" });
-    const saveResult = await saveBracket(tid, result.slots);
+    let slots = result.slots;
+    for (const slot of result.slots) {
+      if (slot.bye && slot.winnerId) {
+        slots = advanceWinner(slots, slot.id, slot.winnerId);
+      }
+    }
+    const saveResult = await saveBracket(
+      id!,
+      tid,
+      slots.map((slot) => ({ ...slot, tournamentId: tid })),
+    );
 
     if (saveResult.ok) {
       const db = getFirebaseFirestore();
       if (db) {
-        await updateDoc(doc(db, "tournaments", tid), {
+        await updateDoc(doc(db, "clubs", id!, "tournaments", tid), {
           participantCount: approvedParticipants.length,
           status: "in_progress",
         });
@@ -228,6 +230,7 @@ export default function TournamentDetailScreen() {
               <Card style={{ padding: space.md, gap: space.sm }}>
                 <P muted>외부 참가자 추가 (이름, 쉼표 또는 줄바꿈 구분)</P>
                 <TextInput
+                  key={externalNames ? "names" : "empty"}
                   value={externalNames}
                   onChangeText={setExternalNames}
                   placeholder="홍길동, 김철수"

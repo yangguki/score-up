@@ -13,9 +13,8 @@ import {
   undoMatchScore,
   completeSet,
   completeMatch,
+  getTournament,
 } from "@/lib/firestore";
-import { getFirebaseFirestore } from "@/lib/firebase";
-import { doc, getDoc } from "firebase/firestore";
 import { colors, space } from "@/theme/tokens";
 
 export default function MatchScoringScreen() {
@@ -35,18 +34,14 @@ export default function MatchScoringScreen() {
       return;
     }
 
-    const db = getFirebaseFirestore();
-    if (!db) {
+    if (!id) {
       setLoading(false);
       return;
     }
 
     const loadTournament = async () => {
       try {
-        const snap = await getDoc(doc(db, "tournaments", tid));
-        if (snap.exists()) {
-          setTournament(snap.data() as FirebaseTournament);
-        }
+        setTournament(await getTournament(id, tid));
       } catch (err) {
         console.error("[Tournament] 조회 실패:", err);
       }
@@ -54,56 +49,56 @@ export default function MatchScoringScreen() {
 
     loadTournament();
 
-    const unsubscribe = subscribeToBracketMatch(mid, (m) => {
+    const unsubscribe = subscribeToBracketMatch(id, tid, mid, (m) => {
       setMatch(m);
       setLoading(false);
     });
 
     return unsubscribe;
-  }, [isFirebase, firebaseInitialized, mid, tid]);
+  }, [isFirebase, firebaseInitialized, mid, tid, id]);
 
   const handleScore = useCallback(
     async (side: 1 | 2) => {
-      if (!mid) return;
+      if (!mid || !id || !tid) return;
       setError("");
-      const result = await updateMatchScore(mid, side);
+      const result = await updateMatchScore(id, tid, mid, side);
       if (!result.ok) {
         setError(result.error || "점수 업데이트에 실패했습니다.");
       }
     },
-    [mid]
+    [mid, id, tid],
   );
 
   const handleUndo = useCallback(
     async (side: 1 | 2) => {
-      if (!mid) return;
+      if (!mid || !id || !tid) return;
       setError("");
-      const result = await undoMatchScore(mid, side);
+      const result = await undoMatchScore(id, tid, mid, side);
       if (!result.ok) {
         setError(result.error || "점수 취소에 실패했습니다.");
       }
     },
-    [mid]
+    [mid, id, tid],
   );
 
   const handleCompleteSet = useCallback(
     async (winnerSide: 1 | 2) => {
-      if (!mid) return;
+      if (!mid || !id || !tid) return;
       confirmAction("세트 완료", `${winnerSide === 1 ? match?.participant1Name : match?.participant2Name}가 이 세트를 이겼습니까?`, async () => {
-        const result = await completeSet(mid, winnerSide);
+        const result = await completeSet(id, tid, mid, winnerSide);
         if (!result.ok) {
           setError(result.error || "세트 완료에 실패했습니다.");
         }
       });
     },
-    [mid, match]
+    [mid, id, tid, match],
   );
 
   const handleCompleteMatch = useCallback(
     async (winnerId: string, winnerName: string) => {
-      if (!mid) return;
+      if (!mid || !id || !tid) return;
       confirmAction("경기 완료", `${winnerName}가 경기에서 이겼습니까?`, async () => {
-        const result = await completeMatch(mid, winnerId);
+        const result = await completeMatch(id, tid, mid, winnerId);
         if (result.ok) {
           router.back();
         } else {
@@ -111,7 +106,7 @@ export default function MatchScoringScreen() {
         }
       });
     },
-    [mid]
+    [mid, id, tid],
   );
 
   if (!firebaseInitialized || loading) {
@@ -180,9 +175,9 @@ export default function MatchScoringScreen() {
         </View>
 
         <View style={styles.scoreContainer}>
-          <Pressable style={styles.scoreBox} onPress={() => handleScore(1)}>
+          <Pressable testID="score-1" style={styles.scoreBox} onPress={() => handleScore(1)}>
             <P style={styles.playerName}>{match.participant1Name}</P>
-            <H style={styles.score}>{match.score1}</H>
+            <H testID="score-1-value" style={styles.score}>{match.score1}</H>
             <Btn label="-1" variant="ghost" onPress={() => handleUndo(1)} style={styles.undoBtn} />
           </Pressable>
 
@@ -190,9 +185,9 @@ export default function MatchScoringScreen() {
             <P style={styles.vs}>VS</P>
           </View>
 
-          <Pressable style={styles.scoreBox} onPress={() => handleScore(2)}>
+          <Pressable testID="score-2" style={styles.scoreBox} onPress={() => handleScore(2)}>
             <P style={styles.playerName}>{match.participant2Name}</P>
-            <H style={styles.score}>{match.score2}</H>
+            <H testID="score-2-value" style={styles.score}>{match.score2}</H>
             <Btn label="-1" variant="ghost" onPress={() => handleUndo(2)} style={styles.undoBtn} />
           </Pressable>
         </View>

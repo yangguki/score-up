@@ -161,24 +161,20 @@ export function generateSingleEliminationBracket(
 }
 
 export function advanceWinner(slots: BracketSlot[], slotId: string, winnerId: string): BracketSlot[] {
-  const updated = slots.map((s) => (s.id === slotId ? { ...s, winnerId } : s));
-  const slot = updated.find((s) => s.id === slotId);
-  if (!slot) return updated;
+  const slot = slots.find((s) => s.id === slotId);
+  if (!slot) return slots;
 
   const nextRound = slot.round + 1;
   const nextPosition = Math.floor(slot.position / 2);
   const isUpperHalf = slot.position % 2 === 0;
 
-  const nextSlot = updated.find((s) => s.round === nextRound && s.position === nextPosition);
-  if (nextSlot) {
-    if (isUpperHalf) {
-      nextSlot.participant1Id = winnerId;
-    } else {
-      nextSlot.participant2Id = winnerId;
+  return slots.map((s) => {
+    if (s.id === slotId) return { ...s, winnerId };
+    if (s.round === nextRound && s.position === nextPosition) {
+      return isUpperHalf ? { ...s, participant1Id: winnerId } : { ...s, participant2Id: winnerId };
     }
-  }
-
-  return updated;
+    return s;
+  });
 }
 
 export function swapSlots(

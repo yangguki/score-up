@@ -44,7 +44,7 @@ export default function NewTournamentScreen() {
     const result = await createTournament({
       clubId: id!,
       name: name.trim(),
-      format: "single_elimination",
+      format: "individual_single_elimination",
       sportId: "badminton",
       targetPoints: points,
       setsToWin: sets,

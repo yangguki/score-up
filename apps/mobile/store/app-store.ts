@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { AppData, ClubSessionFormat, Match, MemberGrade, NthWeek, RecurrenceKind, SessionSide, Side, SportId, SportRules, TableTennisRules, VoteValue } from "@score-up/domain";
-import { APP_PERSIST_NAME, APP_PERSIST_VERSION, createAppPersistStorage, isAppData, mergeMissingSeedClubs, withClubDefaults } from "./persist";
+import { APP_PERSIST_NAME, APP_PERSIST_VERSION, createAppPersistStorage, isAppData, withClubDefaults } from "./persist";
 import { isBaseballMatch, isBasketballMatch, isPitchMatch, isRallySetMatch, isVolleyballMatch } from "@score-up/domain";
 import {
   addPlayer,
@@ -36,7 +36,7 @@ import {
   createCompetition,
   createFriendly,
   updateCompetitionRules,
-  createSeedState,
+  createEmptyState,
   endTimeout,
   forfeitMatch,
   forfeitVolleyballMatch,
@@ -215,7 +215,7 @@ function commitMatch(data: AppData, match: Match): AppData {
 export const useAppStore = create<Store>()(
   persist(
     (set, get) => ({
-      ...createSeedState(),
+      ...createEmptyState(),
   patchMatch: (id, fn) => {
     const match = getMatch(get(), id);
     if (!match) return;
@@ -578,7 +578,7 @@ export const useAppStore = create<Store>()(
   respondChallengeAt: (challengeId, accept) => set(respondChallenge(get(), challengeId, accept)),
   cancelChallengeAt: (challengeId) => set(cancelChallenge(get(), challengeId)),
   recordLadderResultAt: (clubId, input) => set(recordLadderResult(get(), clubId, input)),
-  reset: () => set(createSeedState()),
+  reset: () => set(createEmptyState()),
     }),
     {
       name: APP_PERSIST_NAME,
@@ -606,34 +606,8 @@ export const useAppStore = create<Store>()(
         if (!isAppData(persisted)) return current;
         return { ...current, ...withClubDefaults(persisted) };
       },
-      migrate: (persisted) => {
-        if (!isAppData(persisted)) return createSeedState();
-        const next = withClubDefaults(persisted);
-        const seed = createSeedState();
-        const knownMatch = new Set(next.matches.map((match) => match.id));
-        const extraMatches = seed.matches.filter((match) => !knownMatch.has(match.id));
-        const knownTeam = new Set(next.teams.map((team) => team.id));
-        const extraTeams = seed.teams.filter((team) => !knownTeam.has(team.id));
-        const withSports = {
-          ...next,
-          matches: extraMatches.length ? [...next.matches, ...extraMatches] : next.matches,
-          teams: extraTeams.length ? [...next.teams, ...extraTeams] : next.teams,
-        };
-        const withClubs = mergeMissingSeedClubs(withSports, seed);
-        if (withClubs.clubs.length > 0) return withClubs;
-        return {
-          ...withSports,
-          accountId: seed.accountId,
-          accounts: seed.accounts,
-          clubs: seed.clubs,
-          clubMembers: seed.clubMembers,
-          sessions: seed.sessions,
-          sessionVotes: seed.sessionVotes,
-          sessionGuests: seed.sessionGuests,
-          sessionAssignments: seed.sessionAssignments,
-          challenges: seed.challenges,
-          ladderMatches: seed.ladderMatches,
-        };
+      migrate: () => {
+        return createEmptyState();
       },
     },
   ),

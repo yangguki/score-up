@@ -16,23 +16,18 @@ export function scoreboardHref(match: Pick<Match, "id" | "sportId">): Href {
   return `/match/${match.id}/${SPORT_BOARD_SEGMENT[match.sportId]}` as Href;
 }
 
-export function sportLabel(sportId: SportId): string {
-  switch (sportId) {
-    case "basketball":
-      return "농구";
-    case "volleyball":
-      return "배구";
-    case "table-tennis":
-      return "탁구";
-    case "badminton":
-      return "배드민턴";
-    case "squash":
-      return "스쿼시";
-    case "soccer":
-      return "축구";
-    case "futsal":
-      return "풋살";
-    case "baseball":
-      return "야구";
-  }
+const SPORT_LABELS: Record<SportId, string> = {
+  basketball: "농구",
+  volleyball: "배구",
+  "table-tennis": "탁구",
+  badminton: "배드민턴",
+  squash: "스쿼시",
+  soccer: "축구",
+  futsal: "풋살",
+  baseball: "야구",
+};
+
+export function sportLabel(sportId: string): string {
+  if (sportId in SPORT_LABELS) return SPORT_LABELS[sportId as SportId];
+  return sportId || "종목";
 }

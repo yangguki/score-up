@@ -5,8 +5,8 @@
  */
 
 import { initializeApp, type FirebaseApp, getApps } from "firebase/app";
-import { getAuth, type Auth } from "firebase/auth";
-import { getFirestore, type Firestore } from "firebase/firestore";
+import { connectAuthEmulator, getAuth, type Auth } from "firebase/auth";
+import { connectFirestoreEmulator, getFirestore, type Firestore } from "firebase/firestore";
 import Constants from "expo-constants";
 
 export interface FirebaseConfig {
@@ -44,6 +44,21 @@ function getFirebaseConfig(): FirebaseConfig | null {
 let firebaseApp: FirebaseApp | null = null;
 let firebaseAuth: Auth | null = null;
 let firebaseFirestore: Firestore | null = null;
+let authEmulatorConnected = false;
+let firestoreEmulatorConnected = false;
+
+function shouldUseEmulator(): boolean {
+  if (process.env.EXPO_PUBLIC_USE_FIREBASE_EMULATOR === "1") return true;
+  const extra = Constants.expoConfig?.extra as { useFirebaseEmulator?: boolean } | undefined;
+  return extra?.useFirebaseEmulator === true;
+}
+
+function emulatorHost(): string {
+  if (typeof window !== "undefined" && window.location.hostname) {
+    return window.location.hostname;
+  }
+  return "127.0.0.1";
+}
 
 export function initializeFirebase(): FirebaseApp | null {
   if (firebaseApp) return firebaseApp;
@@ -78,6 +93,11 @@ export function getFirebaseAuth(): Auth | null {
 
   if (!firebaseAuth) {
     firebaseAuth = getAuth(app);
+    if (shouldUseEmulator() && !authEmulatorConnected) {
+      connectAuthEmulator(firebaseAuth, `http://${emulatorHost()}:9099`, { disableWarnings: true });
+      authEmulatorConnected = true;
+      console.log("[Firebase] Auth 에뮬레이터 연결");
+    }
   }
   return firebaseAuth;
 }
@@ -88,6 +108,11 @@ export function getFirebaseFirestore(): Firestore | null {
 
   if (!firebaseFirestore) {
     firebaseFirestore = getFirestore(app);
+    if (shouldUseEmulator() && !firestoreEmulatorConnected) {
+      connectFirestoreEmulator(firebaseFirestore, emulatorHost(), 8080);
+      firestoreEmulatorConnected = true;
+      console.log("[Firebase] Firestore 에뮬레이터 연결");
+    }
   }
   return firebaseFirestore;
 }
