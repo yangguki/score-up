@@ -29,7 +29,6 @@ export default function ClubsScreen() {
   const [firebaseClubs, setFirebaseClubs] = useState<FirebaseClub[]>([]);
   const [loading, setLoading] = useState(true);
   const [nicknameInput, setNicknameInput] = useState("");
-  const [showNicknameInput, setShowNicknameInput] = useState(false);
 
   const isFirebase = isAuthEnabled() && isFirestoreEnabled();
 
@@ -55,7 +54,6 @@ export default function ClubsScreen() {
   const handleSetNickname = () => {
     if (nicknameInput.trim()) {
       setNickname(nicknameInput.trim());
-      setShowNicknameInput(false);
     }
   };
 
@@ -70,7 +68,7 @@ export default function ClubsScreen() {
       );
     }
 
-    const needsNickname = !nickname && showNicknameInput;
+    const needsNickname = !nickname;
 
     return (
       <Screen>
@@ -106,14 +104,6 @@ export default function ClubsScreen() {
               </View>
             </View>
           )}
-
-          {!nickname && !showNicknameInput ? (
-            <Btn
-              label="닉네임 설정"
-              variant="ghost"
-              onPress={() => setShowNicknameInput(true)}
-            />
-          ) : null}
 
           {firebaseClubs.length === 0 && !needsNickname ? (
             <P muted>아직 클럽이 없습니다. 클럽을 만들거나 인증번호로 참여하세요.</P>

@@ -11,6 +11,7 @@ import { HomeVersionSwitch } from "@/components/home/home-version-switch";
 import { IosInstallModal } from "@/components/pwa";
 import { Btn, Card, H, P, Screen, SectionHead } from "@/components/ui";
 import { usePwaInstall, PWA_HTTPS_REQUIRED_MESSAGE } from "@/hooks/use-pwa-install";
+import { confirmAction } from "@/lib/confirm";
 import { sportLabel } from "@/lib/match-routes";
 import { useAppStore } from "@/store/app-store";
 import { HOME_VERSIONS, homeVersionLabel, useUiPrefsStore } from "@/store/ui-prefs";
@@ -152,7 +153,17 @@ export default function SettingsScreen() {
             </View>
           ))}
         </Card>
-        <Btn label="시드 데이터로 되돌리기" variant="ghost" onPress={reset} />
+        <Btn
+          label="이 기기 기록 지우기"
+          variant="ghost"
+          onPress={() =>
+            confirmAction(
+              "이 기기 기록 지우기",
+              "이 브라우저에 저장된 대회·경기·모임 기록을 지웁니다.",
+              reset,
+            )
+          }
+        />
       </ScrollView>
       <IosInstallModal
         visible={iosModalVisible}

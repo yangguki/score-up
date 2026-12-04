@@ -16,9 +16,8 @@ import {
   subscribeToBracketMatches,
   subscribeToParticipants,
   createBracketMatch,
+  getTournament,
 } from "@/lib/firestore";
-import { getFirebaseFirestore } from "@/lib/firebase";
-import { doc, getDoc } from "firebase/firestore";
 import { colors, space } from "@/theme/tokens";
 
 export default function BracketScreen() {
@@ -40,18 +39,14 @@ export default function BracketScreen() {
       return;
     }
 
-    const db = getFirebaseFirestore();
-    if (!db) {
+    if (!id) {
       setLoading(false);
       return;
     }
 
     const loadTournament = async () => {
       try {
-        const snap = await getDoc(doc(db, "tournaments", tid));
-        if (snap.exists()) {
-          setTournament(snap.data() as FirebaseTournament);
-        }
+        setTournament(await getTournament(id, tid));
       } catch (err) {
         console.error("[Tournament] 조회 실패:", err);
       }
@@ -60,16 +55,16 @@ export default function BracketScreen() {
 
     loadTournament();
 
-    const unsubSlots = subscribeToBracketSlots(tid, setSlots);
-    const unsubMatches = subscribeToBracketMatches(tid, setMatches);
-    const unsubParticipants = subscribeToParticipants(tid, setParticipants);
+    const unsubSlots = subscribeToBracketSlots(id, tid, setSlots);
+    const unsubMatches = subscribeToBracketMatches(id, tid, setMatches);
+    const unsubParticipants = subscribeToParticipants(id, tid, setParticipants);
 
     return () => {
       unsubSlots();
       unsubMatches();
       unsubParticipants();
     };
-  }, [isFirebase, firebaseInitialized, tid]);
+  }, [isFirebase, firebaseInitialized, tid, id]);
 
   const getParticipantName = (participantId?: string) => {
     if (!participantId) return "TBD";
@@ -129,7 +124,7 @@ export default function BracketScreen() {
           const roundLabel = round === rounds.length ? "결승" : round === rounds.length - 1 ? "준결승" : `${round}라운드`;
 
           return (
-            <View key={round}>
+            <View key={round} testID={round === rounds[rounds.length - 1] ? "final-round" : `round-${round}`}>
               <H style={{ fontSize: 16, marginBottom: space.sm }}>{roundLabel}</H>
 
               {roundSlots.map((slot) => {
@@ -164,7 +159,7 @@ export default function BracketScreen() {
                               <P style={{ fontSize: 18, fontWeight: "700" }}>
                                 {match.score1} - {match.score2}
                               </P>
-                              {match.setsToWin > 1 || match.sets1 > 0 || match.sets2 > 0 ? (
+                              {match.sets1 > 0 || match.sets2 > 0 ? (
                                 <P muted style={{ fontSize: 12 }}>
                                   세트 {match.sets1} - {match.sets2}
                                 </P>

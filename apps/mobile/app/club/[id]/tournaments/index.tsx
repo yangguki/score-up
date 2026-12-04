@@ -14,7 +14,6 @@ const statusLabel = (status: FirebaseTournament["status"]) => {
     case "registration": return "참가 신청";
     case "in_progress": return "진행 중";
     case "completed": return "완료";
-    case "cancelled": return "취소됨";
   }
 };
 

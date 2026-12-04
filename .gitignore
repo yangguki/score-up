@@ -8,3 +8,10 @@ web-build/
 .DS_Store
 .env*.local
 apps/mobile/expo-env.d.ts
+e2e/artifacts/
+firestore-debug.log
+firebase-debug.log
+*-debug.log
+test-results/
+playwright-report/
+blob-report/

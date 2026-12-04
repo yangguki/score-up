@@ -180,7 +180,7 @@ export default function ClubOverviewScreen() {
             <Card style={{ padding: space.md, gap: space.sm }}>
               <P muted>초대 인증번호</P>
               <Pressable onPress={handleCopyCode}>
-                <H style={{ fontSize: 28, letterSpacing: 4, textAlign: "center", marginVertical: space.sm }}>
+                <H testID="invite-code" style={{ fontSize: 28, letterSpacing: 4, textAlign: "center", marginVertical: space.sm }}>
                   {joinCode}
                 </H>
               </Pressable>

@@ -88,7 +88,7 @@ export default function NewClubScreen() {
           <H>클럽 생성 완료!</H>
           <Card style={{ padding: space.lg, alignItems: "center", gap: space.md }}>
             <P>클럽 인증번호</P>
-            <H style={{ fontSize: 32, letterSpacing: 4 }}>{createdJoinCode}</H>
+            <H testID="invite-code" style={{ fontSize: 32, letterSpacing: 4 }}>{createdJoinCode}</H>
             <P muted style={{ textAlign: "center" }}>
               이 인증번호를 멤버들에게 공유하세요.{"\n"}
               멤버들이 이 번호로 클럽에 참여할 수 있습니다.

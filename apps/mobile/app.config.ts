@@ -51,5 +51,6 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID,
     },
     authLinkUrl: process.env.EXPO_PUBLIC_AUTH_LINK_URL,
+    useFirebaseEmulator: process.env.EXPO_PUBLIC_USE_FIREBASE_EMULATOR === "1",
   },
 });

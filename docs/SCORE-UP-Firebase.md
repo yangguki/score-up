@@ -110,11 +110,10 @@ firebase login
 firebase use --add
 # 프로젝트 ID 입력 후 별칭 설정 (예: default)
 
-# 보안 규칙 배포
-firebase deploy --only firestore:rules
-
-# 인덱스 배포
-firebase deploy --only firestore:indexes
+# 보안 규칙과 인덱스를 함께 배포한다.
+# 중첩 경로로 바꾼 뒤에는 둘 다 다시 배포해야 한다.
+# indexes가 비어 있으면 예전 복합 인덱스는 삭제된다.
+firebase deploy --only firestore:rules,firestore:indexes
 ```
 
 ---
@@ -188,7 +187,7 @@ pnpm web
 1. 멤버가 소유자에게 인증번호를 받음 (카톡, 문자 등)
 2. 앱에서 "클럽 가입" → 인증번호 + 닉네임 입력
 3. 앱이 `joinCodes/{code}` 조회 → clubId 확인
-4. 확인되면 `clubMembers/{clubId}_{uid}` 문서 생성 → 즉시 가입 완료
+4. 확인되면 `clubs/{clubId}/members/{uid}`와 `users/{uid}/memberships/{clubId}`를 함께 쓴다. 승인 옵션이 꺼져 있으면 즉시 가입된다.
 
 ### 8.3 승인 필요 옵션 (선택)
 
@@ -200,11 +199,19 @@ pnpm web
 ## 9. Fallback 동작
 
 Firebase 환경 변수가 설정되지 않으면:
-- 앱은 기존 로컬 mock 데이터로 동작합니다
+- 앱은 이 기기 저장만 사용합니다. 데모 시드는 넣지 않고, 빈 화면에서 만들기로 시작합니다.
 - 로그인 화면에 "이 기기만" 모드만 표시됩니다
 - 클럽 동기화 기능은 비활성화됩니다
 
-이를 통해 Firebase 설정 없이도 기존 미리보기가 계속 동작합니다.
+저장된 시드가 있는 브라우저는 persist 버전 8에서 빈 상태로 바뀝니다.
+
+로컬에서 익명 로그인과 Firestore를 에뮬레이터로 확인하려면:
+
+```bash
+pnpm e2e:firebase
+```
+
+에뮬레이터 프로젝트 ID는 `demo-score-up`이다. 프로덕션 `.firebaserc`를 이 값으로 바꾸지 않는다.
 
 ---
 
@@ -225,34 +232,40 @@ Firebase 환경 변수가 설정되지 않으면:
 
 ```
 joinCodes/{code}
-  - clubId, createdAt
+  - clubId, clubName, sportId, requireApproval, createdAt
   (보안: 정확한 코드로만 get 가능, list 불가)
 
 clubs/{clubId}
   - name, sportId, venue, inviteCode, ownerUid, requireApproval?,
     createdAt, updatedAt
 
-clubMembers/{clubId}_{uid}
-  - id, clubId, uid, displayName, role, status, joinedAt, updatedAt
+clubs/{clubId}/members/{uid}
+  - id, clubId, uid, displayName, role, status, joinedAt, updatedAt, inviteCode?
 
-tournaments/{tournamentId}
+users/{uid}/memberships/{clubId}
+  - clubId, role, status, updatedAt
+  (내 클럽 목록. 본인 또는 그 클럽 관리자만 씀)
+
+clubs/{clubId}/tournaments/{tournamentId}
   - clubId, name, format, sportId, targetPoints, setsToWin, status,
     createdByUid, createdAt, updatedAt, bracketGenerated, participantCount
 
-participants/{participantId}
+clubs/{clubId}/tournaments/{tournamentId}/participants/{participantId}
   - tournamentId, clubId, type, uid?, externalName?, displayName,
     status, seed?, appliedAt, decidedAt?, decidedByUid?
 
-bracketSlots/{slotId}
+clubs/{clubId}/tournaments/{tournamentId}/slots/{slotId}
   - tournamentId, round, position, participant1Id?, participant2Id?,
     matchId?, winnerId?, bye
 
-bracketMatches/{matchId}
+clubs/{clubId}/tournaments/{tournamentId}/matches/{matchId}
   - tournamentId, clubId, bracketSlotId, round, position,
     participant1Id?, participant2Id?, participant1Name, participant2Name,
     score1, score2, sets1, sets2, currentSet, setScores[],
     status, winnerId?, startedAt?, completedAt?, scorerUid?, updatedAt
 ```
+
+규칙과 인덱스가 바뀌었으면 소유자는 `firebase deploy --only firestore:rules,firestore:indexes` 를 다시 실행해야 한다. 예전 최상위 `clubMembers` / `tournaments` 컬렉션은 더 이상 쓰지 않는다.
 
 ---
 

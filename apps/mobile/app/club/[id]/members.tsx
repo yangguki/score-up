@@ -61,14 +61,14 @@ export default function ClubMembersScreen() {
   }, [isFirebase, firebaseInitialized, id]);
 
   const handleDecideJoin = async (memberId: string, accept: boolean) => {
-    const result = await decideJoinRequest(memberId, accept);
+    const result = await decideJoinRequest(id!, memberId, accept);
     if (!result.ok) {
       setNotice(result.error || "처리에 실패했습니다.");
     }
   };
 
   const handleUpdateRole = async (memberId: string, role: FirebaseClubRole) => {
-    const result = await updateMemberRole(memberId, role);
+    const result = await updateMemberRole(id!, memberId, role);
     if (!result.ok) {
       setNotice(result.error || "역할 변경에 실패했습니다.");
     }
@@ -76,7 +76,7 @@ export default function ClubMembersScreen() {
 
   const handleRemoveMember = async (memberId: string, name: string) => {
     confirmAction("강퇴", `${name}를 클럽에서 내보낼까요?`, async () => {
-      const result = await removeMember(memberId);
+      const result = await removeMember(id!, memberId);
       if (!result.ok) {
         setNotice(result.error || "강퇴에 실패했습니다.");
       }
