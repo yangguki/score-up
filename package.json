@@ -13,7 +13,7 @@
     "android": "pnpm --filter mobile android",
     "ios": "pnpm --filter mobile ios",
     "test": "pnpm --filter @score-up/domain test && pnpm --filter @score-up/mock test",
-    "e2e:firebase": "playwright test e2e/firebase-flow.spec.ts"
+    "e2e:firebase": "playwright test e2e"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

@@ -71,7 +71,7 @@ test("두 익명 사용자가 클럽·대회·실시간 점수를 공유한다",
   await pageA.goto(`/club/${clubId}/tournaments/new`);
   await pageA.getByPlaceholder("제1회 클럽 배드민턴 대회").fill("E2E 대회");
   await pageA.getByRole("button", { name: "대회 만들기" }).click();
-  await expect(pageA).toHaveURL(/\/tournaments\/[^/]+$/);
+  await expect(pageA).toHaveURL(/\/tournaments\/(?!new$)[^/?#]+$/);
   await shot(pageA, "e2e-07-tournament-created.png");
   const tournamentUrl = pageA.url();
 

@@ -5,8 +5,12 @@ import {
   type FirebaseTournament,
   type FirebaseParticipant,
   type FirebaseClubMember,
+  type FirebaseTeam,
   advanceWinner,
   generateSingleEliminationBracket,
+  isTeamFormat,
+  roundRobinPairs,
+  tournamentFormatLabel,
 } from "@score-up/domain";
 import { Btn, Card, H, P, Pill, Screen, SectionHead } from "@/components/ui";
 import { useAuthStore } from "@/store/auth-store";
@@ -20,6 +24,8 @@ import {
   decideParticipant,
   updateTournamentStatus,
   saveBracket,
+  saveLeagueTies,
+  subscribeToTeams,
   getTournament,
 } from "@/lib/firestore";
 import { getFirebaseFirestore } from "@/lib/firebase";
@@ -33,6 +39,7 @@ export default function TournamentDetailScreen() {
 
   const [tournament, setTournament] = useState<FirebaseTournament | null>(null);
   const [participants, setParticipants] = useState<FirebaseParticipant[]>([]);
+  const [teams, setTeams] = useState<FirebaseTeam[]>([]);
   const [members, setMembers] = useState<FirebaseClubMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [externalNames, setExternalNames] = useState("");
@@ -62,11 +69,13 @@ export default function TournamentDetailScreen() {
     const unsubParticipants = subscribeToParticipants(id, tid, (list) => {
       setParticipants(list);
     });
+    const unsubTeams = subscribeToTeams(id, tid, setTeams);
 
     const unsubMembers = subscribeToClubMembers(id, setMembers);
 
     return () => {
       unsubParticipants();
+      unsubTeams();
       unsubMembers();
     };
   }, [isFirebase, firebaseInitialized, tid, id]);
@@ -117,16 +126,40 @@ export default function TournamentDetailScreen() {
   };
 
   const handleGenerateBracket = async () => {
-    if (!tid || approvedParticipants.length < 2) {
+    if (!tid || !tournament) return;
+    if (isTeamFormat(tournament.format)) {
+      if (teams.length < 2) {
+        setError("팀이 2개 이상 필요합니다.");
+        return;
+      }
+      if (tournament.format === "team_round_robin") {
+        const pairs = roundRobinPairs(teams).map(([team1, team2]) => ({
+          team1Id: team1.id,
+          team2Id: team2.id,
+          team1Name: team1.name,
+          team2Name: team2.name,
+        }));
+        const league = await saveLeagueTies(id!, tid, pairs);
+        if (!league.ok) {
+          setError(league.error || "리그 생성에 실패했습니다.");
+          return;
+        }
+        setTournament((prev) => (prev ? { ...prev, bracketGenerated: true, status: "in_progress" } : prev));
+        setNotice("리그가 생성되었습니다.");
+        return;
+      }
+    } else if (approvedParticipants.length < 2) {
       setError("최소 2명의 참가자가 필요합니다.");
       return;
     }
 
-    const bracketParticipants = approvedParticipants.map((p) => ({
-      id: p.id,
-      name: p.displayName,
-      seed: p.seed,
-    }));
+    const bracketParticipants = isTeamFormat(tournament.format)
+      ? teams.map((team) => ({ id: team.id, name: team.name }))
+      : approvedParticipants.map((p) => ({
+          id: p.id,
+          name: p.displayName,
+          seed: p.seed,
+        }));
 
     const result = generateSingleEliminationBracket(bracketParticipants, { mode: "seeded" });
     let slots = result.slots;
@@ -145,11 +178,11 @@ export default function TournamentDetailScreen() {
       const db = getFirebaseFirestore();
       if (db) {
         await updateDoc(doc(db, "clubs", id!, "tournaments", tid), {
-          participantCount: approvedParticipants.length,
+          participantCount: bracketParticipants.length,
           status: "in_progress",
         });
         setTournament((prev) =>
-          prev ? { ...prev, bracketGenerated: true, status: "in_progress", participantCount: approvedParticipants.length } : null
+          prev ? { ...prev, bracketGenerated: true, status: "in_progress", participantCount: bracketParticipants.length } : null
         );
       }
       setNotice("대진표가 생성되었습니다.");
@@ -195,7 +228,10 @@ export default function TournamentDetailScreen() {
         </View>
 
         <P muted>
-          {tournament.setsToWin} 세트 선승 · {tournament.targetPoints}점 · 싱글 엘리미네이션
+          {tournamentFormatLabel(tournament.format)} · {tournament.setsToWin} 세트 선승 · {tournament.targetPoints}점
+          {isTeamFormat(tournament.format)
+            ? ` · 세부 ${tournament.subMatchTemplates?.length ?? 3}경기 · ${tournament.tieCompletion === "play_all" ? "전 경기" : "과반 종료"}`
+            : ""}
         </P>
 
         {error ? (
@@ -280,11 +316,28 @@ export default function TournamentDetailScreen() {
           ))
         )}
 
-        {tournament.status === "registration" && isOwnerOrAdmin && approvedParticipants.length >= 2 ? (
-          <Btn label="대진표 생성" onPress={handleGenerateBracket} />
+        {isTeamFormat(tournament.format) && isOwnerOrAdmin ? (
+          <Link href={`/club/${id}/tournaments/${tid}/teams`} asChild>
+            <Btn label="팀 관리" variant="ghost" />
+          </Link>
         ) : null}
 
-        {tournament.bracketGenerated ? (
+        {tournament.status === "registration" &&
+        isOwnerOrAdmin &&
+        (isTeamFormat(tournament.format) ? teams.length >= 2 : approvedParticipants.length >= 2) ? (
+          <Btn
+            label={tournament.format === "team_round_robin" ? "리그 생성" : "대진표 생성"}
+            onPress={handleGenerateBracket}
+          />
+        ) : null}
+
+        {tournament.bracketGenerated && tournament.format === "team_round_robin" ? (
+          <Link href={`/club/${id}/tournaments/${tid}/standings`} asChild>
+            <Btn label="순위 보기" />
+          </Link>
+        ) : null}
+
+        {tournament.bracketGenerated && tournament.format !== "team_round_robin" ? (
           <Link href={`/club/${id}/tournaments/${tid}/bracket`} asChild>
             <Btn label="대진표 보기" />
           </Link>

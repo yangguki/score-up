@@ -6,7 +6,13 @@
 export type FirebaseClubRole = "owner" | "admin" | "scorer" | "member";
 export type FirebaseClubMemberStatus = "pending" | "active" | "rejected" | "removed";
 
-export type TournamentFormat = "individual_single_elimination" | "team_single_elimination" | "group_knockout";
+export type TournamentFormat =
+  | "individual_single_elimination"
+  | "team_single_elimination"
+  | "team_round_robin"
+  | "group_knockout";
+
+export type TieCompletionMode = "majority" | "play_all";
 
 export type ParticipantStatus = "applied" | "approved" | "rejected" | "cancelled";
 export type ParticipantType = "member" | "external";
@@ -60,6 +66,54 @@ export interface FirebaseTournament {
   updatedAt: number;
   bracketGenerated: boolean;
   participantCount: number;
+  /** 팀전 세부 경기. 개인전은 없다. */
+  subMatchTemplates?: FirebaseSubMatchTemplate[];
+  /** 과반에서 끝낼지, 세부 경기를 모두 할지 */
+  tieCompletion?: TieCompletionMode;
+}
+
+export interface FirebaseSubMatchTemplate {
+  order: number;
+  label: string;
+  sideSize: 1 | 2;
+}
+
+export interface FirebaseTeam {
+  id: string;
+  tournamentId: string;
+  clubId: string;
+  name: string;
+  memberIds: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface FirebaseTieSubMatch {
+  id: string;
+  order: number;
+  label: string;
+  sideSize: 1 | 2;
+  team1MemberIds: string[];
+  team2MemberIds: string[];
+  matchId?: string;
+  winnerSide?: 1 | 2;
+  score1: number;
+  score2: number;
+}
+
+export interface FirebaseTie {
+  id: string;
+  tournamentId: string;
+  clubId: string;
+  team1Id: string;
+  team2Id: string;
+  team1Name: string;
+  team2Name: string;
+  bracketSlotId?: string;
+  status: "pending" | "in_progress" | "completed";
+  winnerTeamId?: string;
+  subMatches: FirebaseTieSubMatch[];
+  updatedAt: number;
 }
 
 export interface FirebaseParticipant {
@@ -85,6 +139,7 @@ export interface FirebaseBracketSlot {
   participant1Id?: string;
   participant2Id?: string;
   matchId?: string;
+  tieId?: string;
   winnerId?: string;
   bye: boolean;
 }
@@ -93,7 +148,11 @@ export interface FirebaseBracketMatch {
   id: string;
   tournamentId: string;
   clubId: string;
-  bracketSlotId: string;
+  bracketSlotId?: string;
+  tieId?: string;
+  subMatchId?: string;
+  team1Id?: string;
+  team2Id?: string;
   round: number;
   position: number;
   participant1Id?: string;
@@ -174,9 +233,11 @@ export function memberStatusLabel(status: FirebaseClubMemberStatus): string {
 export function tournamentFormatLabel(format: TournamentFormat): string {
   switch (format) {
     case "individual_single_elimination":
-      return "개인 싱글엘리미네이션";
+      return "개인 토너먼트";
     case "team_single_elimination":
-      return "팀 싱글엘리미네이션";
+      return "팀전 토너먼트";
+    case "team_round_robin":
+      return "팀전 리그";
     case "group_knockout":
       return "조별리그 + 토너먼트";
   }
