@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { router } from "expo-router";
+import { useState, useEffect } from "react";
+import { router, useLocalSearchParams } from "expo-router";
 import { ScrollView, TextInput, ActivityIndicator, View } from "react-native";
 import { Btn, H, P, Screen } from "@/components/ui";
 import { useAppStore } from "@/store/app-store";
@@ -9,8 +9,10 @@ import { isFirestoreEnabled, joinClubWithCode, getClubByInviteCode } from "@/lib
 import { colors, space } from "@/theme/tokens";
 
 export default function JoinClubScreen() {
+  const params = useLocalSearchParams<{ code?: string }>();
   const accountId = useAppStore((s) => s.accountId);
   const nickname = useAuthStore((s) => s.nickname);
+  const setNickname = useAuthStore((s) => s.setNickname);
   const requestJoinAt = useAppStore((s) => s.requestJoinAt);
   const clubs = useAppStore((s) => s.clubs);
 
@@ -21,6 +23,15 @@ export default function JoinClubScreen() {
   const [clubPreview, setClubPreview] = useState<{ name: string; sportId: string } | null>(null);
 
   const isFirebase = isAuthEnabled() && isFirestoreEnabled();
+
+  useEffect(() => {
+    if (params.code && isFirebase) {
+      const prefillCode = params.code.replace(/\D/g, "").slice(0, 6);
+      if (prefillCode.length === 6) {
+        handleCodeChange(prefillCode);
+      }
+    }
+  }, [params.code, isFirebase]);
 
   const handleCodeChange = async (value: string) => {
     const cleaned = value.replace(/\D/g, "").slice(0, 6);
@@ -54,6 +65,7 @@ export default function JoinClubScreen() {
       setLoading(false);
 
       if (result.ok && result.clubId) {
+        setNickname(name.trim());
         router.replace(`/club/${result.clubId}` as const);
       } else {
         setError(result.error || "클럽 가입에 실패했습니다.");
